@@ -119,6 +119,68 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertEqual(page.table.item(0, 1).text(), "a.md")
         page.deleteLater()
 
+    def test_list_documents_filters_keyword_tag_status_type_and_favorite(self):
+        filtered_id = self.db.create_document(
+            "python-guide.pdf",
+            "python-guide.pdf",
+            "pdf",
+            100,
+            "/tmp/python-guide.pdf",
+        )
+        self.db.update_document_status(filtered_id, "completed")
+        self.db.set_document_tags(filtered_id, ["重点"])
+        self.db.set_document_favorite(filtered_id, True)
+        other_id = self.db.create_document(
+            "python-notes.md",
+            "python-notes.md",
+            "md",
+            100,
+            "/tmp/python-notes.md",
+        )
+        self.db.update_document_status(other_id, "failed")
+        self.db.set_document_tags(other_id, ["普通"])
+
+        docs = self.db.list_documents(
+            keyword="guide",
+            tag="重点",
+            status="completed",
+            file_type=".pdf",
+            favorite_only=True,
+        )
+
+        self.assertEqual([doc["id"] for doc in docs], [filtered_id])
+
+    def test_list_documents_supports_empty_status_and_pagination(self):
+        empty_id = self.db.create_document(
+            "empty.md", "empty.md", "md", 0, "/tmp/empty.md"
+        )
+        self.db.update_document_status(empty_id, "completed")
+        full_id = self.db.create_document(
+            "full.md", "full.md", "md", 0, "/tmp/full.md"
+        )
+        self.db.update_document_status(full_id, "completed")
+        self.db.update_document_chunks(full_id, 2)
+
+        docs = self.db.list_documents(status="empty", limit=1, offset=0)
+
+        self.assertEqual([doc["id"] for doc in docs], [empty_id])
+        self.assertEqual(len(self.db.list_documents(status="empty", offset=1)), 0)
+
+    def test_list_documents_by_knowledge_base_accepts_filters(self):
+        kb_id = self.db.create_knowledge_base("研发资料")
+        doc_id = self.db.create_document(
+            "research.pdf", "research.pdf", "pdf", 10, "/tmp/research.pdf", kb_id=kb_id
+        )
+        self.db.set_document_tags(doc_id, ["研究"])
+
+        docs = self.db.list_documents_by_knowledge_base(
+            kb_id,
+            tag="研究",
+            file_type="pdf",
+        )
+
+        self.assertEqual([doc["id"] for doc in docs], [doc_id])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import time
 from datetime import datetime
 
 
@@ -228,13 +229,86 @@ class DatabaseManager:
         conn.close()
         return documents
 
-    def list_documents(self, status=None) -> list:
+    def list_documents(
+        self,
+        status=None,
+        kb_id=None,
+        keyword=None,
+        tag=None,
+        file_type=None,
+        favorite_only=False,
+        limit=None,
+        offset=0,
+    ) -> list:
+        return self._list_documents(
+            status=status,
+            kb_id=kb_id,
+            keyword=keyword,
+            tag=tag,
+            file_type=file_type,
+            favorite_only=favorite_only,
+            limit=limit,
+            offset=offset,
+        )
+
+    def _list_documents(
+        self,
+        status=None,
+        kb_id=None,
+        keyword=None,
+        tag=None,
+        file_type=None,
+        favorite_only=False,
+        limit=None,
+        offset=0,
+    ) -> list:
         conn = self.get_connection()
-        where = ""
+        where_parts = []
         params = []
-        if status:
-            where = "WHERE d.status=?"
+        if status == "empty":
+            where_parts.append("d.status='completed' AND COALESCE(d.total_chunks, 0)=0")
+        elif status:
+            where_parts.append("d.status=?")
             params.append(status)
+        if kb_id:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_knowledge_bases selected "
+                "WHERE selected.document_id=d.id AND selected.kb_id=?)"
+            )
+            params.append(kb_id)
+        normalized_keyword = str(keyword or "").strip()
+        if normalized_keyword:
+            where_parts.append("d.original_name LIKE ? COLLATE NOCASE")
+            params.append(f"%{normalized_keyword}%")
+        normalized_tag = str(tag or "").strip()
+        if normalized_tag:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_tags filtered_tags "
+                "WHERE filtered_tags.document_id=d.id AND filtered_tags.tag=?)"
+            )
+            params.append(normalized_tag)
+        if isinstance(file_type, str):
+            file_types = [file_type]
+        else:
+            file_types = file_type or []
+        normalized_types = [
+            str(value).strip().lower().lstrip(".")
+            for value in file_types
+            if str(value).strip()
+        ]
+        if normalized_types:
+            placeholders = ", ".join("?" for _ in normalized_types)
+            where_parts.append(
+                f"LOWER(LTRIM(d.file_type, '.')) IN ({placeholders})"
+            )
+            params.extend(normalized_types)
+        if favorite_only:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_annotations filtered_annotations "
+                "WHERE filtered_annotations.document_id=d.id "
+                "AND filtered_annotations.is_favorite=1)"
+            )
+        where = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
         rows = conn.execute(
             f"""SELECT d.*,
                        GROUP_CONCAT(k.id) AS kb_ids,
@@ -244,33 +318,39 @@ class DatabaseManager:
                 LEFT JOIN knowledge_bases k ON dkb.kb_id=k.id
                 {where}
                 GROUP BY d.id
-                ORDER BY d.created_at DESC""",
-            params,
+                ORDER BY d.created_at DESC, d.id DESC"""
+                + self._pagination_sql(limit, offset),
+            params + self._pagination_params(limit, offset),
         ).fetchall()
         documents = [dict(r) for r in rows]
         self._attach_document_metadata(conn, documents)
         conn.close()
         return documents
 
-    def list_documents_by_knowledge_base(self, kb_id: int) -> list:
-        conn = self.get_connection()
-        rows = conn.execute(
-            """SELECT d.*,
-                      GROUP_CONCAT(k.id) AS kb_ids,
-                      GROUP_CONCAT(k.name, ', ') AS kb_names
-               FROM documents d
-               JOIN document_knowledge_bases selected ON d.id=selected.document_id
-               LEFT JOIN document_knowledge_bases dkb ON d.id=dkb.document_id
-               LEFT JOIN knowledge_bases k ON dkb.kb_id=k.id
-               WHERE selected.kb_id=?
-               GROUP BY d.id
-               ORDER BY d.created_at DESC""",
-            (kb_id,),
-        ).fetchall()
-        documents = [dict(r) for r in rows]
-        self._attach_document_metadata(conn, documents)
-        conn.close()
-        return documents
+    def list_documents_by_knowledge_base(self, kb_id: int, **filters) -> list:
+        return self._list_documents(kb_id=kb_id, **filters)
+
+    @staticmethod
+    def _pagination_sql(limit, offset) -> str:
+        if limit is None and not offset:
+            return ""
+        return " LIMIT ? OFFSET ?"
+
+    @staticmethod
+    def _pagination_params(limit, offset) -> list:
+        try:
+            normalized_offset = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            normalized_offset = 0
+        if limit is None and not normalized_offset:
+            return []
+        if limit is None:
+            return [-1, normalized_offset]
+        try:
+            normalized_limit = max(0, int(limit))
+        except (TypeError, ValueError):
+            normalized_limit = 500
+        return [normalized_limit, normalized_offset]
 
     def list_file_types(self, kb_id=None) -> list:
         """返回当前知识库中已出现的文件类型。"""
@@ -483,7 +563,7 @@ class DatabaseManager:
             )
         return result[offset:offset + limit]
 
-    def search_documents(
+    def search_documents_with_meta(
         self,
         keywords: str,
         kb_id=None,
@@ -494,11 +574,20 @@ class DatabaseManager:
         sort_by="relevance",
         tag=None,
         favorite_only=False,
-    ) -> list:
-        """按文档聚合检索结果，同一文档只返回一行。"""
+        max_scan_documents=50000,
+    ) -> dict:
+        """按文档聚合检索结果，并返回扫描和分页诊断信息。"""
+        started_at = time.perf_counter()
         terms = self._normalize_search_terms(keywords)
         if not terms:
-            return []
+            return {
+                "results": [],
+                "total": 0,
+                "has_more": False,
+                "scanned_documents": 0,
+                "duration_ms": 0.0,
+                "truncated": False,
+            }
 
         try:
             limit = max(1, min(int(limit), 5000))
@@ -508,6 +597,10 @@ class DatabaseManager:
             offset = max(0, int(offset))
         except (TypeError, ValueError):
             offset = 0
+        try:
+            max_scan_documents = max(1, min(int(max_scan_documents), 50000))
+        except (TypeError, ValueError):
+            max_scan_documents = 50000
         sort_by = "filename" if str(sort_by).lower() == "filename" else "relevance"
         normalized_tag = str(tag or "").strip()
 
@@ -557,23 +650,34 @@ class DatabaseManager:
                 "WHERE da.document_id=d.id AND da.is_favorite=1)"
             )
 
-        candidate_document_limit = min(max((offset + limit) * 10, limit, 1000), 10000)
         base_params = list(params)
         rows = []
+        scanned_documents = 0
+        truncated = False
         try:
-            document_rows = conn.execute(
-                f"""SELECT DISTINCT d.id
-                    FROM documents d
-                    LEFT JOIN chunks c ON c.document_id=d.id
-                    WHERE {' AND '.join(where_parts)}
-                    ORDER BY d.id DESC
-                    LIMIT ?""",
-                base_params + [candidate_document_limit],
-            ).fetchall()
-            candidate_document_ids = [row["id"] for row in document_rows]
-            for start in range(0, len(candidate_document_ids), 500):
-                batch_ids = candidate_document_ids[start:start + 500]
-                placeholders = ",".join("?" for _ in batch_ids)
+            last_document_id = None
+            while scanned_documents < max_scan_documents:
+                batch_limit = min(500, max_scan_documents - scanned_documents)
+                cursor_clause = ""
+                cursor_params = []
+                if last_document_id is not None:
+                    cursor_clause = " AND d.id < ?"
+                    cursor_params.append(last_document_id)
+                document_rows = conn.execute(
+                    f"""SELECT DISTINCT d.id
+                        FROM documents d
+                        LEFT JOIN chunks c ON c.document_id=d.id
+                        WHERE {' AND '.join(where_parts)}{cursor_clause}
+                        ORDER BY d.id DESC
+                        LIMIT ?""",
+                    base_params + cursor_params + [batch_limit],
+                ).fetchall()
+                candidate_document_ids = [row["id"] for row in document_rows]
+                if not candidate_document_ids:
+                    break
+                scanned_documents += len(candidate_document_ids)
+                last_document_id = candidate_document_ids[-1]
+                placeholders = ",".join("?" for _ in candidate_document_ids)
                 rows.extend(conn.execute(
                     f"""SELECT c.*, d.id AS joined_document_id,
                                d.original_name, d.file_type, d.file_path, d.kb_id, d.total_chunks,
@@ -583,8 +687,21 @@ class DatabaseManager:
                         WHERE {' AND '.join(where_parts)}
                           AND d.id IN ({placeholders})
                         ORDER BY d.id DESC, c.chunk_index ASC""",
-                    base_params + batch_ids,
+                    base_params + candidate_document_ids,
                 ).fetchall())
+                if len(candidate_document_ids) < batch_limit:
+                    break
+                if scanned_documents >= max_scan_documents:
+                    more_row = conn.execute(
+                        f"""SELECT 1
+                            FROM documents d
+                            LEFT JOIN chunks c ON c.document_id=d.id
+                            WHERE {' AND '.join(where_parts)} AND d.id < ?
+                            LIMIT 1""",
+                        base_params + [last_document_id],
+                    ).fetchone()
+                    truncated = more_row is not None
+                    break
         except Exception:
             rows = []
 
@@ -690,7 +807,40 @@ class DatabaseManager:
                     (item.get("original_name") or "").lower(),
                 )
             )
-        return result[offset:offset + limit]
+        page = result[offset:offset + limit]
+        return {
+            "results": page,
+            "total": len(result),
+            "has_more": truncated or offset + limit < len(result),
+            "scanned_documents": scanned_documents,
+            "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
+            "truncated": truncated,
+        }
+
+    def search_documents(
+        self,
+        keywords: str,
+        kb_id=None,
+        match_mode="all",
+        limit=500,
+        file_types=None,
+        offset=0,
+        sort_by="relevance",
+        tag=None,
+        favorite_only=False,
+    ) -> list:
+        """按文档聚合检索结果，同一文档只返回一行。"""
+        return self.search_documents_with_meta(
+            keywords,
+            kb_id=kb_id,
+            match_mode=match_mode,
+            limit=limit,
+            file_types=file_types,
+            offset=offset,
+            sort_by=sort_by,
+            tag=tag,
+            favorite_only=favorite_only,
+        )["results"]
 
     def get_chunk_context(self, chunk_id: int, radius=1) -> dict:
         """返回命中分块及前后相邻分块，供原文预览使用。"""
