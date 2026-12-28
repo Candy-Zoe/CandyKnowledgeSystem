@@ -205,6 +205,112 @@ class SearchResultDialog(QDialog):
         return None
 
 
+class DocumentSearchResultDialog(QDialog):
+    """展示文档汇总信息，并允许在多个命中分块之间切换。"""
+
+    def __init__(self, result: dict, service, keywords=None, parent=None):
+        super().__init__(parent)
+        self.result = result
+        self.service = service
+        self.keywords = keywords or []
+        self.current_detail = {}
+        self.setWindowTitle(f"检索详情 - {result.get('original_name', '')}")
+        self.setMinimumSize(900, 650)
+
+        layout = QVBoxLayout(self)
+        info = QLabel(
+            f"文件: {result.get('original_name', '')} | "
+            f"命中分块: {result.get('matched_chunk_count', 0)} | "
+            f"页码: {', '.join(str(page) for page in result.get('matched_pages', [])) or '-'}"
+        )
+        info.setStyleSheet("color: #4b5563; font-size: 13px;")
+        layout.addWidget(info)
+
+        self.chunk_combo = QComboBox()
+        chunks = result.get("chunks") or []
+        for index, chunk in enumerate(chunks, 1):
+            page = chunk.get("page_number") or "-"
+            score = chunk.get("relevance_score", 0)
+            self.chunk_combo.addItem(
+                f"命中分块 {index} | 第 {page} 页 | 相关度 {score:.1f}",
+                chunk.get("id"),
+            )
+        self.chunk_combo.currentIndexChanged.connect(self._load_selected_chunk)
+        self.chunk_combo.setEnabled(bool(chunks))
+        layout.addWidget(self.chunk_combo)
+
+        self.preview_text = QTextEdit()
+        self.preview_text.setReadOnly(True)
+        self.preview_text.setStyleSheet("""
+            QTextEdit {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 8px;
+                font-size: 14px;
+            }
+        """)
+        layout.addWidget(self.preview_text, 1)
+
+        btn_row = QHBoxLayout()
+        open_btn = QPushButton("打开原文")
+        open_btn.clicked.connect(self.open_original)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.close)
+        btn_row.addStretch()
+        btn_row.addWidget(open_btn)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+        if chunks:
+            self._load_selected_chunk(0)
+        else:
+            self._show_filename_only_result()
+
+    def _load_selected_chunk(self, index):
+        if index < 0:
+            return
+        chunks = self.result.get("chunks") or []
+        if index >= len(chunks):
+            return
+        chunk = chunks[index]
+        try:
+            detail = self.service.get_chunk_context(chunk["id"], radius=1) or dict(chunk)
+        except Exception:
+            detail = dict(chunk)
+        detail.update({
+            key: self.result[key]
+            for key in ("original_name", "file_type", "file_path", "total_chunks")
+            if key in self.result
+        })
+        detail.update({
+            key: chunk[key]
+            for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
+            if key in chunk
+        })
+        self.current_detail = detail
+        self.preview_text.setHtml(
+            SearchResultDialog._format_context_html(detail, self.keywords)
+        )
+
+    def _show_filename_only_result(self):
+        detail = dict(self.result)
+        detail["content"] = self.result.get("snippet") or (
+            f"文件名命中：{self.result.get('original_name', '')}"
+        )
+        detail["context"] = [detail]
+        self.current_detail = detail
+        self.preview_text.setHtml(
+            SearchResultDialog._format_context_html(detail, self.keywords)
+        )
+
+    def open_original(self):
+        detail = self.current_detail or self.result
+        dialog = SearchResultDialog(detail, keywords=self.keywords, parent=self)
+        dialog.open_original()
+
+
 class SearchPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -277,7 +383,7 @@ class SearchPage(QWidget):
         self.table = QTableWidget()
         self.table.setColumnCount(11)
         self.table.setHorizontalHeaderLabels([
-            "文件", "类型", "相关度", "页码", "片段", "命中来源", "命中词", "标签", "收藏", "摘要", "路径"
+            "文件", "类型", "相关度", "命中分块", "页码", "命中来源", "命中词", "标签", "收藏", "摘要", "路径"
         ])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -382,7 +488,7 @@ class SearchPage(QWidget):
         keywords = self.keyword_input.text().strip()
 
         try:
-            fetched = self._get_service().search_content(
+            fetched = self._get_service().search_documents(
                 keywords,
                 kb_id=self.kb_combo.currentData(),
                 match_mode=self.mode_combo.currentData(),
@@ -404,7 +510,7 @@ class SearchPage(QWidget):
             self.load_more_btn.setEnabled(self.has_more_results)
             self.export_btn.setEnabled(bool(self.results))
             self.populate_table()
-            file_count = len({item.get("document_id") for item in self.results})
+            file_count = len(self.results)
             if self.results:
                 sort_text = "文件名" if self.sort_combo.currentData() == "filename" else "相关度"
                 suffix = "，点击“加载更多”继续" if self.has_more_results else ""
@@ -456,8 +562,10 @@ class SearchPage(QWidget):
             self.table.setItem(row, 2, score_item)
             page_number = item.get("page_number")
             self.table.setItem(row, 3, QTableWidgetItem(str(page_number) if page_number else "-"))
-            chunk_text = f"{item.get('chunk_index', 0) + 1}/{item.get('total_chunks', 0)}"
-            self.table.setItem(row, 4, QTableWidgetItem(chunk_text))
+            chunk_count = item.get("matched_chunk_count", 0)
+            self.table.setItem(row, 3, QTableWidgetItem(str(chunk_count)))
+            page_text = ", ".join(str(page) for page in item.get("matched_pages", [])) or "-"
+            self.table.setItem(row, 4, QTableWidgetItem(page_text))
             source_names = {"content": "正文", "filename": "文件名"}
             source_text = ", ".join(
                 source_names.get(source, source)
@@ -476,8 +584,8 @@ class SearchPage(QWidget):
         self.table.setColumnWidth(0, 190)
         self.table.setColumnWidth(1, 70)
         self.table.setColumnWidth(2, 70)
-        self.table.setColumnWidth(3, 55)
-        self.table.setColumnWidth(4, 70)
+        self.table.setColumnWidth(3, 70)
+        self.table.setColumnWidth(4, 90)
         self.table.setColumnWidth(5, 90)
         self.table.setColumnWidth(6, 150)
         self.table.setColumnWidth(7, 150)
@@ -493,12 +601,7 @@ class SearchPage(QWidget):
             return
         try:
             selected = self.results[row]
-            detail = self._get_service().get_chunk_context(selected["id"], radius=1)
-            detail.update({
-                key: selected[key]
-                for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
-                if key in selected
-            })
+            detail = self._get_selected_detail(selected, radius=1)
             self.preview_text.setHtml(
                 SearchResultDialog._format_context_html(detail, self._current_terms())
             )
@@ -512,13 +615,12 @@ class SearchPage(QWidget):
             return
         try:
             selected = self.results[row]
-            detail = self._get_service().get_chunk_context(selected["id"], radius=2)
-            detail.update({
-                key: selected[key]
-                for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
-                if key in selected
-            })
-            dialog = SearchResultDialog(detail, keywords=self._current_terms(), parent=self)
+            dialog = DocumentSearchResultDialog(
+                selected,
+                self._get_service(),
+                keywords=self._current_terms(),
+                parent=self,
+            )
             dialog.exec()
         except Exception as e:
             QMessageBox.warning(self, "打开失败", str(e))
@@ -530,13 +632,12 @@ class SearchPage(QWidget):
             return
         try:
             selected = self.results[row]
-            detail = self._get_service().get_chunk_context(selected["id"], radius=2)
-            detail.update({
-                key: selected[key]
-                for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
-                if key in selected
-            })
-            dialog = SearchResultDialog(detail, keywords=self._current_terms(), parent=self)
+            dialog = DocumentSearchResultDialog(
+                selected,
+                self._get_service(),
+                keywords=self._current_terms(),
+                parent=self,
+            )
             dialog.open_original()
         except Exception as e:
             QMessageBox.warning(self, "打开失败", str(e))
@@ -547,3 +648,27 @@ class SearchPage(QWidget):
             for t in self.keyword_input.text().replace("，", " ").replace(",", " ").replace("；", " ").replace(";", " ").split()
             if t.strip()
         ]
+
+    def _get_selected_detail(self, selected, radius=1):
+        chunks = selected.get("chunks") or []
+        if not chunks:
+            detail = dict(selected)
+            detail["content"] = selected.get("snippet") or (
+                f"文件名命中：{selected.get('original_name', '')}"
+            )
+            detail["context"] = [detail]
+            return detail
+
+        chunk = chunks[0]
+        detail = self._get_service().get_chunk_context(chunk["id"], radius=radius) or dict(chunk)
+        detail.update({
+            key: selected[key]
+            for key in ("original_name", "file_type", "file_path", "total_chunks")
+            if key in selected
+        })
+        detail.update({
+            key: chunk[key]
+            for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
+            if key in chunk
+        })
+        return detail

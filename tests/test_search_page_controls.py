@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from gui.pages.search_page import SearchPage
+from gui.pages.search_page import DocumentSearchResultDialog, SearchPage
 
 
 class PagingSearchService:
@@ -16,11 +16,18 @@ class PagingSearchService:
         ]
         self.calls = []
 
-    def search_content(self, keywords, **kwargs):
+    def search_documents(self, keywords, **kwargs):
         self.calls.append((keywords, kwargs))
         offset = kwargs.get("offset", 0)
         limit = kwargs.get("limit", 500)
         return self.items[offset:offset + limit]
+
+    def get_chunk_context(self, chunk_id, radius=1):
+        for item in self.items:
+            for chunk in item.get("chunks", []):
+                if chunk.get("id") == chunk_id:
+                    return {**chunk, "context": [chunk]}
+        return {}
 
 
 class SearchPageControlTests(unittest.TestCase):
@@ -82,6 +89,78 @@ class SearchPageControlTests(unittest.TestCase):
         self.assertEqual([call[1]["offset"] for call in service.calls], [0, 1])
         self.assertEqual(page.table.rowCount(), 2)
         page.deleteLater()
+
+    def test_search_page_uses_document_rows_and_renders_hit_summary(self):
+        page = SearchPage()
+        service = PagingSearchService()
+        service.items = [{
+            "document_id": 1,
+            "original_name": "a.md",
+            "file_type": "md",
+            "file_path": "C:/docs/a.md",
+            "relevance_score": 12.5,
+            "matched_chunk_count": 2,
+            "matched_pages": [2, 8],
+            "match_sources": ["content"],
+            "matched_terms": ["alpha"],
+            "tags": "重点",
+            "is_favorite": True,
+            "snippet": "alpha summary",
+            "chunks": [],
+        }]
+        page.service = service
+        page.keyword_input.setText("alpha")
+
+        page.search()
+
+        self.assertEqual(service.calls[-1][0], "alpha")
+        self.assertEqual(page.table.rowCount(), 1)
+        self.assertIn("命中分块", [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())])
+        self.assertEqual(page.table.item(0, 3).text(), "2")
+        self.assertEqual(page.table.item(0, 4).text(), "2, 8")
+        page.deleteLater()
+
+    def test_document_result_dialog_switches_between_hit_chunks(self):
+        result = {
+            "document_id": 1,
+            "original_name": "a.md",
+            "file_type": "md",
+            "file_path": "C:/docs/a.md",
+            "relevance_score": 10.0,
+            "matched_chunk_count": 2,
+            "matched_pages": [1, 2],
+            "matched_terms": ["alpha"],
+            "match_sources": ["content"],
+            "chunks": [
+                {"id": 11, "document_id": 1, "chunk_index": 0, "content": "first alpha", "page_number": 1, "relevance_score": 8.0},
+                {"id": 12, "document_id": 1, "chunk_index": 1, "content": "second alpha", "page_number": 2, "relevance_score": 10.0},
+            ],
+        }
+        service = PagingSearchService()
+        service.items = [result]
+
+        dialog = DocumentSearchResultDialog(result, service, keywords=["alpha"])
+
+        self.assertEqual(dialog.chunk_combo.count(), 2)
+        self.assertIn("first alpha", dialog.preview_text.toPlainText())
+        dialog.chunk_combo.setCurrentIndex(1)
+        self.assertIn("second alpha", dialog.preview_text.toPlainText())
+        dialog.deleteLater()
+
+    def test_document_result_dialog_supports_filename_only_result(self):
+        result = {
+            "document_id": 1,
+            "original_name": "alpha.md",
+            "file_type": "md",
+            "file_path": "C:/docs/alpha.md",
+            "snippet": "文件名命中：alpha.md；",
+            "chunks": [],
+        }
+        dialog = DocumentSearchResultDialog(result, PagingSearchService(), keywords=["alpha"])
+
+        self.assertEqual(dialog.chunk_combo.count(), 0)
+        self.assertIn("文件名命中", dialog.preview_text.toPlainText())
+        dialog.deleteLater()
 
 
 if __name__ == "__main__":
