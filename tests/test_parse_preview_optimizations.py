@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 from unittest.mock import patch
 
 import config
@@ -26,13 +27,29 @@ class FakePdfDocument:
     metadata = {}
 
     def __len__(self):
-        return 1
+        return 4
 
     def __getitem__(self, index):
         return FakePdfPage()
 
     def close(self):
         pass
+
+    def load_page(self, index):
+        self.loaded_page = index
+        return FakeRenderedPage()
+
+
+class FakeRenderedPage:
+    def get_pixmap(self, matrix=None, alpha=False):
+        return FakePixmap()
+
+
+class FakePixmap:
+    samples = b"\x00\x00\x00"
+    width = 1
+    height = 1
+    stride = 3
 
 
 class ParsePreviewOptimizationTests(unittest.TestCase):
@@ -71,6 +88,81 @@ class ParsePreviewOptimizationTests(unittest.TestCase):
         page = SearchPage()
         self.assertTrue(hasattr(page, "preview_text"))
         page.deleteLater()
+
+    def test_pdf_preview_supports_previous_next_and_page_jump(self):
+        from gui.pages.search_page import PdfPagePreviewDialog
+
+        document = FakePdfDocument()
+        with patch("fitz.open", return_value=document):
+            dialog = PdfPagePreviewDialog("dummy.pdf", 2)
+
+        self.assertEqual(dialog.current_page, 2)
+        self.assertEqual(dialog.page_count, 4)
+        dialog.go_previous()
+        self.assertEqual(dialog.current_page, 1)
+        dialog.go_next()
+        self.assertEqual(dialog.current_page, 2)
+        dialog.page_input.setText("4")
+        dialog.jump_to_page()
+        self.assertEqual(dialog.current_page, 4)
+        self.assertIn("第 4 / 4 页", dialog.page_label.text())
+        dialog.deleteLater()
+
+    def test_pdf_preview_clamps_page_and_disables_boundary_buttons(self):
+        from gui.pages.search_page import PdfPagePreviewDialog
+
+        document = FakePdfDocument()
+        with patch("fitz.open", return_value=document):
+            first = PdfPagePreviewDialog("dummy.pdf", 0)
+            last = PdfPagePreviewDialog("dummy.pdf", 99)
+
+        self.assertEqual(first.current_page, 1)
+        self.assertFalse(first.previous_btn.isEnabled())
+        self.assertTrue(first.next_btn.isEnabled())
+        self.assertEqual(last.current_page, 4)
+        self.assertTrue(last.previous_btn.isEnabled())
+        self.assertFalse(last.next_btn.isEnabled())
+        first.deleteLater()
+        last.deleteLater()
+
+    def test_pdf_preview_rejects_invalid_page_input(self):
+        from gui.pages.search_page import PdfPagePreviewDialog
+
+        with patch("fitz.open", return_value=FakePdfDocument()):
+            dialog = PdfPagePreviewDialog("dummy.pdf", 2)
+
+        for value in ("", "abc", "99"):
+            dialog.page_input.setText(value)
+            dialog.jump_to_page()
+            self.assertEqual(dialog.current_page, 2)
+        dialog.deleteLater()
+
+    def test_pdf_preview_displays_page_counter_and_keeps_system_open_button(self):
+        from gui.pages.search_page import PdfPagePreviewDialog
+
+        with patch("fitz.open", return_value=FakePdfDocument()):
+            dialog = PdfPagePreviewDialog("dummy.pdf", 2)
+
+        self.assertIn("第 2 / 4 页", dialog.page_label.text())
+        self.assertIn("调用系统程序打开 PDF", dialog.system_open_btn.text())
+        dialog.deleteLater()
+
+    def test_search_result_dialog_starts_pdf_preview_at_hit_page(self):
+        from gui.pages.search_page import SearchResultDialog
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as handle:
+            result = {
+                "original_name": "guide.pdf",
+                "file_type": "pdf",
+                "file_path": handle.name,
+                "page_number": 3,
+                "content": "[第3页]命中内容",
+            }
+            dialog = SearchResultDialog(result)
+            with patch("gui.pages.search_page.PdfPagePreviewDialog") as preview:
+                dialog.open_original()
+                preview.assert_called_once_with(handle.name, 3, dialog)
+            dialog.deleteLater()
 
 
 if __name__ == "__main__":
