@@ -557,20 +557,34 @@ class DatabaseManager:
                 "WHERE da.document_id=d.id AND da.is_favorite=1)"
             )
 
-        candidate_limit = min(max((offset + limit) * 10, limit, 1000), 10000)
-        params.append(candidate_limit)
+        candidate_document_limit = min(max((offset + limit) * 10, limit, 1000), 10000)
+        base_params = list(params)
+        rows = []
         try:
-            rows = conn.execute(
-                f"""SELECT c.*, d.id AS joined_document_id,
-                           d.original_name, d.file_type, d.file_path, d.kb_id, d.total_chunks,
-                           d.status, d.created_at
+            document_rows = conn.execute(
+                f"""SELECT DISTINCT d.id
                     FROM documents d
                     LEFT JOIN chunks c ON c.document_id=d.id
                     WHERE {' AND '.join(where_parts)}
-                    ORDER BY d.id DESC, c.chunk_index ASC
+                    ORDER BY d.id DESC
                     LIMIT ?""",
-                params,
+                base_params + [candidate_document_limit],
             ).fetchall()
+            candidate_document_ids = [row["id"] for row in document_rows]
+            for start in range(0, len(candidate_document_ids), 500):
+                batch_ids = candidate_document_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in batch_ids)
+                rows.extend(conn.execute(
+                    f"""SELECT c.*, d.id AS joined_document_id,
+                               d.original_name, d.file_type, d.file_path, d.kb_id, d.total_chunks,
+                               d.status, d.created_at
+                        FROM documents d
+                        LEFT JOIN chunks c ON c.document_id=d.id
+                        WHERE {' AND '.join(where_parts)}
+                          AND d.id IN ({placeholders})
+                        ORDER BY d.id DESC, c.chunk_index ASC""",
+                    base_params + batch_ids,
+                ).fetchall())
         except Exception:
             rows = []
 

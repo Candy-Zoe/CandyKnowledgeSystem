@@ -199,6 +199,37 @@ class SearchExperienceTests(unittest.TestCase):
         self.assertGreater(len(recording.parameter_sizes), 2)
         self.assertLessEqual(max(recording.parameter_sizes), 500)
 
+    def test_document_search_does_not_let_one_large_document_starve_other_documents(self):
+        older_document_id = self.database.create_document(
+            "target.md",
+            "target.md",
+            "md",
+            100,
+            "C:/docs/target.md",
+        )
+        self.database.create_chunks(
+            older_document_id,
+            [{"chunk_index": 0, "content": "Python target", "token_count": 2}],
+        )
+        large_document_id = self.database.create_document(
+            "large.md",
+            "large.md",
+            "md",
+            100,
+            "C:/docs/large.md",
+        )
+        self.database.create_chunks(
+            large_document_id,
+            [
+                {"chunk_index": index, "content": "Python large", "token_count": 2}
+                for index in range(5001)
+            ],
+        )
+
+        results = self.database.search_documents("Python")
+
+        self.assertIn(older_document_id, {item["document_id"] for item in results})
+
 
 if __name__ == "__main__":
     unittest.main()
