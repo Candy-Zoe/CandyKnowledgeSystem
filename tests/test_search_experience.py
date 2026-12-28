@@ -177,6 +177,28 @@ class SearchExperienceTests(unittest.TestCase):
         self.assertEqual(len(second_page), 1)
         self.assertNotEqual(first_page[0]["document_id"], second_page[0]["document_id"])
 
+    def test_document_metadata_is_loaded_in_batches(self):
+        class RecordingConnection:
+            def __init__(self, connection):
+                self.connection = connection
+                self.parameter_sizes = []
+
+            def execute(self, sql, parameters=()):
+                if "document_tags" in sql or "document_annotations" in sql:
+                    self.parameter_sizes.append(len(parameters))
+                return self.connection.execute(sql, parameters)
+
+        connection = self.database.get_connection()
+        recording = RecordingConnection(connection)
+        document_ids = list(range(1, 502))
+
+        metadata = DatabaseManager._get_document_metadata_map(recording, document_ids)
+
+        connection.close()
+        self.assertEqual(len(metadata), len(document_ids))
+        self.assertGreater(len(recording.parameter_sizes), 2)
+        self.assertLessEqual(max(recording.parameter_sizes), 500)
+
 
 if __name__ == "__main__":
     unittest.main()

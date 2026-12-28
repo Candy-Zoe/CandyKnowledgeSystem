@@ -93,22 +93,26 @@ class DatabaseManager:
     def _get_document_metadata_map(conn, document_ids):
         if not document_ids:
             return {}
-        placeholders = ",".join("?" for _ in document_ids)
+        document_ids = list(document_ids)
         metadata = {
             document_id: {"tags": [], "is_favorite": False, "note": ""}
             for document_id in document_ids
         }
-        for row in conn.execute(
-            f"SELECT document_id, tag FROM document_tags WHERE document_id IN ({placeholders}) ORDER BY tag",
-            document_ids,
-        ).fetchall():
-            metadata[row["document_id"]]["tags"].append(row["tag"])
-        for row in conn.execute(
-            f"SELECT document_id, note, is_favorite FROM document_annotations WHERE document_id IN ({placeholders})",
-            document_ids,
-        ).fetchall():
-            metadata[row["document_id"]]["is_favorite"] = bool(row["is_favorite"])
-            metadata[row["document_id"]]["note"] = row["note"] or ""
+        batch_size = 500
+        for start in range(0, len(document_ids), batch_size):
+            batch = document_ids[start:start + batch_size]
+            placeholders = ",".join("?" for _ in batch)
+            for row in conn.execute(
+                f"SELECT document_id, tag FROM document_tags WHERE document_id IN ({placeholders}) ORDER BY tag",
+                batch,
+            ).fetchall():
+                metadata[row["document_id"]]["tags"].append(row["tag"])
+            for row in conn.execute(
+                f"SELECT document_id, note, is_favorite FROM document_annotations WHERE document_id IN ({placeholders})",
+                batch,
+            ).fetchall():
+                metadata[row["document_id"]]["is_favorite"] = bool(row["is_favorite"])
+                metadata[row["document_id"]]["note"] = row["note"] or ""
         for values in metadata.values():
             values["tags"] = ", ".join(values["tags"])
         return metadata
