@@ -19,12 +19,20 @@ class RecordingDatabase:
         self.calls.append(("delete_knowledge_base", kb_id))
         return True
 
-    def list_documents(self, status=None):
-        self.calls.append(("list_documents", status))
+    def list_documents(
+        self, status=None, kb_id=None, keyword=None, tag=None,
+        file_type=None, favorite_only=False, limit=None, offset=0,
+    ):
+        self.calls.append(
+            (
+                "list_documents", status, kb_id, keyword, tag,
+                file_type, favorite_only, limit, offset,
+            )
+        )
         return [{"id": 1}]
 
-    def list_documents_by_knowledge_base(self, kb_id):
-        self.calls.append(("list_documents_by_knowledge_base", kb_id))
+    def list_documents_by_knowledge_base(self, kb_id, **filters):
+        self.calls.append(("list_documents_by_knowledge_base", kb_id, filters))
         return [{"id": 2}]
 
     def list_file_types(self, kb_id=None):
@@ -56,6 +64,20 @@ class RecordingDatabase:
             ("search_documents", keywords, kb_id, match_mode, limit, file_types, offset, sort_by, tag, favorite_only)
         )
         return [{"document_id": 4}]
+
+    def search_documents_with_meta(
+        self, keywords, kb_id=None, match_mode="all", limit=500,
+        file_types=None, offset=0, sort_by="relevance", tag=None,
+        favorite_only=False, max_scan_documents=50000,
+    ):
+        self.calls.append(
+            (
+                "search_documents_with_meta", keywords, kb_id, match_mode,
+                limit, file_types, offset, sort_by, tag, favorite_only,
+                max_scan_documents,
+            )
+        )
+        return {"results": [{"document_id": 5}], "total": 1}
 
     def get_chunk_context(self, chunk_id, radius=1):
         self.calls.append(("get_chunk_context", chunk_id, radius))
@@ -129,6 +151,29 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
         self.assertEqual(
             self.database.calls[-1],
             ("search_documents", "python", 4, "any", 20, ["pdf"], 40, "filename", "重点", True),
+        )
+
+    def test_document_search_with_meta_passes_all_arguments(self):
+        result = self.service.search_documents_with_meta(
+            "python",
+            kb_id=4,
+            match_mode="any",
+            limit=20,
+            file_types=["pdf"],
+            offset=40,
+            sort_by="filename",
+            tag="重点",
+            favorite_only=True,
+            max_scan_documents=1234,
+        )
+
+        self.assertEqual(result, {"results": [{"document_id": 5}], "total": 1})
+        self.assertEqual(
+            self.database.calls[-1],
+            (
+                "search_documents_with_meta", "python", 4, "any", 20,
+                ["pdf"], 40, "filename", "重点", True, 1234,
+            ),
         )
 
     def test_knowledge_base_and_document_queries_delegate_to_database(self):

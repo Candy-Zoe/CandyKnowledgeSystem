@@ -230,6 +230,87 @@ class SearchExperienceTests(unittest.TestCase):
 
         self.assertIn(older_document_id, {item["document_id"] for item in results})
 
+    def test_document_search_returns_metadata_and_has_more(self):
+        payload = self.database.search_documents_with_meta("Python", limit=1, offset=0)
+
+        self.assertIn("results", payload)
+        self.assertEqual(payload["total"], len(self.database.search_documents("Python")))
+        self.assertEqual(len(payload["results"]), 1)
+        self.assertTrue(payload["has_more"])
+        self.assertGreaterEqual(payload["scanned_documents"], payload["total"])
+        self.assertGreaterEqual(payload["duration_ms"], 0)
+        self.assertFalse(payload["truncated"])
+
+    def test_document_search_marks_truncated_when_scan_limit_is_reached(self):
+        payload = self.database.search_documents_with_meta(
+            "Python",
+            limit=10,
+            max_scan_documents=1,
+        )
+
+        self.assertTrue(payload["truncated"])
+        self.assertGreaterEqual(payload["scanned_documents"], 1)
+        self.assertLessEqual(len(payload["results"]), 10)
+
+    def test_document_search_scans_past_the_legacy_candidate_limit(self):
+        oldest_id = self.database.create_document(
+            "needle-00000.md",
+            "needle-00000.md",
+            "md",
+            0,
+            "C:/docs/needle-00000.md",
+        )
+        connection = self.database.get_connection()
+        connection.executemany(
+            """INSERT INTO documents
+               (filename, original_name, file_type, file_size, file_path)
+               VALUES (?, ?, ?, ?, ?)""",
+            [
+                (
+                    f"needle-{index:05d}.md",
+                    f"needle-{index:05d}.md",
+                    "md",
+                    0,
+                    f"C:/docs/needle-{index:05d}.md",
+                )
+                for index in range(1, 10001)
+            ],
+        )
+        connection.execute(
+            """INSERT INTO document_knowledge_bases (document_id, kb_id)
+               SELECT id, 1 FROM documents
+               WHERE id > ?""",
+            (oldest_id,),
+        )
+        connection.commit()
+        connection.close()
+
+        payload = self.database.search_documents_with_meta(
+            "needle",
+            sort_by="filename",
+            limit=1,
+            offset=0,
+            max_scan_documents=11000,
+        )
+
+        self.assertEqual([item["document_id"] for item in payload["results"]], [oldest_id])
+        self.assertFalse(payload["truncated"])
+
+    def test_document_search_keeps_all_any_and_filename_matching(self):
+        payload = self.database.search_documents_with_meta("架构 分层", match_mode="all")
+        self.assertEqual(
+            [item["document_id"] for item in payload["results"]],
+            [self.title_only_id],
+        )
+
+        payload = self.database.search_documents_with_meta(
+            "Python 不存在的词",
+            match_mode="any",
+            file_types=["pdf"],
+        )
+        self.assertEqual([item["document_id"] for item in payload["results"]], [self.pdf_id])
+        self.assertIn("filename", payload["results"][0]["match_sources"])
+
 
 if __name__ == "__main__":
     unittest.main()
