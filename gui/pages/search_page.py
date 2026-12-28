@@ -319,6 +319,7 @@ class SearchPage(QWidget):
         self.search_offset = 0
         self.search_page_size = 50
         self.has_more_results = False
+        self.search_meta = {}
         self.init_ui()
 
     def _get_service(self):
@@ -488,7 +489,7 @@ class SearchPage(QWidget):
         keywords = self.keyword_input.text().strip()
 
         try:
-            fetched = self._get_service().search_documents(
+            payload = self._get_service().search_documents_with_meta(
                 keywords,
                 kb_id=self.kb_combo.currentData(),
                 match_mode=self.mode_combo.currentData(),
@@ -500,7 +501,9 @@ class SearchPage(QWidget):
                 offset=self.search_offset,
                 sort_by=self.sort_combo.currentData() or "relevance",
             )
-            self.has_more_results = len(fetched) > self.search_page_size
+            fetched = payload.get("results", [])
+            self.search_meta = payload
+            self.has_more_results = bool(payload.get("has_more")) or len(fetched) > self.search_page_size
             page_results = fetched[:self.search_page_size]
             if reset:
                 self.results = page_results
@@ -510,12 +513,23 @@ class SearchPage(QWidget):
             self.load_more_btn.setEnabled(self.has_more_results)
             self.export_btn.setEnabled(bool(self.results))
             self.populate_table()
-            file_count = len(self.results)
             if self.results:
                 sort_text = "文件名" if self.sort_combo.currentData() == "filename" else "相关度"
-                suffix = "，点击“加载更多”继续" if self.has_more_results else ""
+                total = payload.get("total", len(self.results))
+                duration = payload.get("duration_ms")
+                status_parts = [
+                    f"已加载 {len(self.results)} 个文档，共 {total} 个文档",
+                    f"本次耗时 {duration} ms" if duration is not None else "",
+                    f"按{sort_text}排序",
+                ]
+                if payload.get("truncated"):
+                    status_parts.append("结果可能被截断，请缩小范围")
+                elif self.has_more_results:
+                    status_parts.append("还有更多结果，点击“加载更多”继续")
+                else:
+                    status_parts.append("已显示全部结果")
                 self.status_label.setText(
-                    f"已加载 {len(self.results)} 条结果，涉及 {file_count} 个文件，按{sort_text}排序{suffix}"
+                    "，".join(part for part in status_parts if part)
                 )
             else:
                 self.status_label.setText(
@@ -523,8 +537,10 @@ class SearchPage(QWidget):
                 )
         except Exception as e:
             self.has_more_results = False
+            self.search_meta = {}
             self.load_more_btn.setEnabled(False)
             self.export_btn.setEnabled(False)
+            self.status_label.setText(f"搜索失败：{e}")
             QMessageBox.warning(self, "搜索失败", str(e))
 
     def export_results(self):

@@ -15,12 +15,27 @@ class PagingSearchService:
             {"id": 2, "document_id": 2, "original_name": "b.md", "file_type": "md", "content": "beta"},
         ]
         self.calls = []
+        self.meta_calls = []
 
     def search_documents(self, keywords, **kwargs):
         self.calls.append((keywords, kwargs))
         offset = kwargs.get("offset", 0)
         limit = kwargs.get("limit", 500)
         return self.items[offset:offset + limit]
+
+    def search_documents_with_meta(self, keywords, **kwargs):
+        self.meta_calls.append((keywords, kwargs))
+        offset = kwargs.get("offset", 0)
+        limit = kwargs.get("limit", 500)
+        results = self.items[offset:offset + limit]
+        return {
+            "results": results,
+            "total": len(self.items),
+            "has_more": offset + len(results) < len(self.items),
+            "scanned_documents": len(self.items),
+            "duration_ms": 12.5,
+            "truncated": False,
+        }
 
     def get_chunk_context(self, chunk_id, radius=1):
         for item in self.items:
@@ -65,8 +80,8 @@ class SearchPageControlTests(unittest.TestCase):
 
         page.search()
 
-        self.assertEqual(service.calls[-1][1]["tag"], "python")
-        self.assertTrue(service.calls[-1][1]["favorite_only"])
+        self.assertEqual(service.meta_calls[-1][1]["tag"], "python")
+        self.assertTrue(service.meta_calls[-1][1]["favorite_only"])
         self.assertEqual(page.table.item(0, 7).text(), "python, 重点")
         self.assertEqual(page.table.item(0, 8).text(), "是")
         page.deleteLater()
@@ -86,7 +101,7 @@ class SearchPageControlTests(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in page.results], [1, 2])
         self.assertFalse(page.load_more_btn.isEnabled())
-        self.assertEqual([call[1]["offset"] for call in service.calls], [0, 1])
+        self.assertEqual([call[1]["offset"] for call in service.meta_calls], [0, 1])
         self.assertEqual(page.table.rowCount(), 2)
         page.deleteLater()
 
@@ -113,7 +128,7 @@ class SearchPageControlTests(unittest.TestCase):
 
         page.search()
 
-        self.assertEqual(service.calls[-1][0], "alpha")
+        self.assertEqual(service.meta_calls[-1][0], "alpha")
         self.assertEqual(page.table.rowCount(), 1)
         self.assertIn("命中分块", [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())])
         self.assertEqual(page.table.item(0, 3).text(), "2")
@@ -161,6 +176,59 @@ class SearchPageControlTests(unittest.TestCase):
         self.assertEqual(dialog.chunk_combo.count(), 0)
         self.assertIn("文件名命中", dialog.preview_text.toPlainText())
         dialog.deleteLater()
+
+    def test_search_page_uses_search_metadata_and_updates_status(self):
+        page = SearchPage()
+        service = PagingSearchService()
+        service.items = [{
+            "document_id": 1,
+            "original_name": "a.md",
+            "file_type": "md",
+            "matched_chunk_count": 1,
+            "matched_pages": [2],
+            "match_sources": ["content"],
+            "matched_terms": ["alpha"],
+            "chunks": [],
+        }]
+        page.service = service
+        page.keyword_input.setText("alpha")
+
+        page.search()
+
+        self.assertIn("1 个文档", page.status_label.text())
+        self.assertIn("12.5 ms", page.status_label.text())
+        self.assertIn("已显示全部结果", page.status_label.text())
+        page.deleteLater()
+
+    def test_search_page_disables_next_page_when_has_more_is_false(self):
+        page = SearchPage()
+        service = PagingSearchService()
+        service.items = service.items[:1]
+        page.service = service
+        page.search_page_size = 1
+        page.keyword_input.setText("alpha")
+
+        page.search()
+
+        self.assertFalse(page.load_more_btn.isEnabled())
+        page.deleteLater()
+
+    def test_search_page_shows_truncation_warning(self):
+        class TruncatedService(PagingSearchService):
+            def search_documents_with_meta(self, keywords, **kwargs):
+                payload = super().search_documents_with_meta(keywords, **kwargs)
+                payload["truncated"] = True
+                payload["has_more"] = True
+                return payload
+
+        page = SearchPage()
+        page.service = TruncatedService()
+        page.keyword_input.setText("alpha")
+
+        page.search()
+
+        self.assertIn("结果可能被截断", page.status_label.text())
+        page.deleteLater()
 
 
 if __name__ == "__main__":
