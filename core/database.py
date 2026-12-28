@@ -83,8 +83,99 @@ class DatabaseManager:
     def get_document(self, doc_id) -> dict:
         conn = self.get_connection()
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+        document = dict(row) if row else None
+        if document:
+            self._attach_document_metadata(conn, [document])
         conn.close()
-        return dict(row) if row else None
+        return document
+
+    @staticmethod
+    def _get_document_metadata_map(conn, document_ids):
+        if not document_ids:
+            return {}
+        placeholders = ",".join("?" for _ in document_ids)
+        metadata = {
+            document_id: {"tags": [], "is_favorite": False, "note": ""}
+            for document_id in document_ids
+        }
+        for row in conn.execute(
+            f"SELECT document_id, tag FROM document_tags WHERE document_id IN ({placeholders}) ORDER BY tag",
+            document_ids,
+        ).fetchall():
+            metadata[row["document_id"]]["tags"].append(row["tag"])
+        for row in conn.execute(
+            f"SELECT document_id, note, is_favorite FROM document_annotations WHERE document_id IN ({placeholders})",
+            document_ids,
+        ).fetchall():
+            metadata[row["document_id"]]["is_favorite"] = bool(row["is_favorite"])
+            metadata[row["document_id"]]["note"] = row["note"] or ""
+        for values in metadata.values():
+            values["tags"] = ", ".join(values["tags"])
+        return metadata
+
+    @classmethod
+    def _attach_document_metadata(cls, conn, documents):
+        """Attach optional tags, favorite state and note without changing documents schema."""
+        if not documents:
+            return documents
+        metadata = cls._get_document_metadata_map(conn, [document["id"] for document in documents])
+        for document in documents:
+            document.update(metadata.get(document["id"], {"tags": "", "is_favorite": False, "note": ""}))
+        return documents
+
+    def set_document_tags(self, doc_id, tags) -> list:
+        normalized = sorted({str(tag).strip() for tag in (tags or []) if str(tag).strip()})
+        conn = self.get_connection()
+        conn.execute("DELETE FROM document_tags WHERE document_id=?", (doc_id,))
+        conn.executemany(
+            "INSERT INTO document_tags (document_id, tag) VALUES (?, ?)",
+            [(doc_id, tag) for tag in normalized],
+        )
+        conn.commit()
+        conn.close()
+        return normalized
+
+    def get_document_annotations(self, doc_id) -> dict:
+        conn = self.get_connection()
+        tags = [
+            row["tag"] for row in conn.execute(
+                "SELECT tag FROM document_tags WHERE document_id=? ORDER BY tag", (doc_id,)
+            ).fetchall()
+        ]
+        row = conn.execute(
+            "SELECT note, is_favorite FROM document_annotations WHERE document_id=?", (doc_id,)
+        ).fetchone()
+        conn.close()
+        return {
+            "tags": tags,
+            "is_favorite": bool(row["is_favorite"]) if row else False,
+            "note": row["note"] if row and row["note"] else "",
+        }
+
+    def set_document_favorite(self, doc_id, favorite) -> bool:
+        conn = self.get_connection()
+        conn.execute(
+            """INSERT INTO document_annotations (document_id, is_favorite, note, updated_at)
+               VALUES (?, ?, '', ?)
+               ON CONFLICT(document_id) DO UPDATE SET is_favorite=excluded.is_favorite, updated_at=excluded.updated_at""",
+            (doc_id, 1 if favorite else 0, datetime.now().isoformat()),
+        )
+        conn.commit()
+        conn.close()
+        return bool(favorite)
+
+    def set_document_note(self, doc_id, note) -> str:
+        normalized = str(note or "").strip()
+        conn = self.get_connection()
+        conn.execute(
+            """INSERT INTO document_annotations (document_id, is_favorite, note, updated_at)
+               VALUES (?, 0, ?, ?)
+               ON CONFLICT(document_id) DO UPDATE SET note=excluded.note, updated_at=excluded.updated_at""",
+            (doc_id, normalized, datetime.now().isoformat()),
+        )
+        conn.commit()
+        conn.close()
+        return normalized
 
     def find_completed_document(self, file_path, file_size) -> dict | None:
         """Find an already completed import with the same path and size."""
@@ -117,8 +208,10 @@ class DatabaseManager:
                 ORDER BY d.created_at DESC""",
             params,
         ).fetchall()
+        documents = [dict(r) for r in rows]
+        self._attach_document_metadata(conn, documents)
         conn.close()
-        return [dict(r) for r in rows]
+        return documents
 
     def list_documents_by_knowledge_base(self, kb_id: int) -> list:
         conn = self.get_connection()
@@ -135,8 +228,10 @@ class DatabaseManager:
                ORDER BY d.created_at DESC""",
             (kb_id,),
         ).fetchall()
+        documents = [dict(r) for r in rows]
+        self._attach_document_metadata(conn, documents)
         conn.close()
-        return [dict(r) for r in rows]
+        return documents
 
     def list_file_types(self, kb_id=None) -> list:
         """返回当前知识库中已出现的文件类型。"""
@@ -211,6 +306,8 @@ class DatabaseManager:
         file_types=None,
         offset=0,
         sort_by="relevance",
+        tag=None,
+        favorite_only=False,
     ) -> list:
         """按一个或多个关键词检索知识库分块。
 
@@ -222,6 +319,8 @@ class DatabaseManager:
             file_types: 限定文件类型，例如 ["pdf", "md"]；None 表示全部类型。
             offset: 跳过已返回的结果数量，用于分页。
             sort_by: relevance=相关度优先，filename=文件名优先。
+            tag: 精确匹配的文档标签，None 表示不筛选。
+            favorite_only: 只返回已收藏文档。
         """
         terms = self._normalize_search_terms(keywords)
         if not terms:
@@ -236,6 +335,7 @@ class DatabaseManager:
         except (TypeError, ValueError):
             offset = 0
         sort_by = "filename" if str(sort_by).lower() == "filename" else "relevance"
+        normalized_tag = str(tag or "").strip()
 
         if isinstance(file_types, str):
             file_types = [file_types]
@@ -272,6 +372,17 @@ class DatabaseManager:
             placeholders = ", ".join("?" for _ in normalized_types)
             where_parts.append(f"LOWER(LTRIM(d.file_type, '.')) IN ({placeholders})")
             params.extend(normalized_types)
+        if normalized_tag:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_tags dt "
+                "WHERE dt.document_id=d.id AND dt.tag=?)"
+            )
+            params.append(normalized_tag)
+        if favorite_only:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_annotations da "
+                "WHERE da.document_id=d.id AND da.is_favorite=1)"
+            )
 
         # 先取一个有限候选集，再在 Python 中计算可解释的相关度。
         # 这样可以兼顾 FTS5 的速度和 LIKE 对中文/子串的覆盖能力。
@@ -290,11 +401,15 @@ class DatabaseManager:
             ).fetchall()
         except Exception:
             rows = []
+        metadata = self._get_document_metadata_map(
+            conn, sorted({row["document_id"] for row in rows})
+        )
         conn.close()
 
         result = []
         for r in rows:
             item = dict(r)
+            item.update(metadata.get(item["document_id"], {"tags": "", "is_favorite": False, "note": ""}))
             item["matched_terms"] = [
                 term for term in terms
                 if term.lower() in (item.get("content") or "").lower()
@@ -485,6 +600,54 @@ class DatabaseManager:
             "chunk_count": 0,
         }
 
+    def get_maintenance_report(self, kb_id=None) -> dict:
+        """Return read-only data-quality metrics for all documents or one knowledge base."""
+        conn = self.get_connection()
+        scope = ""
+        params = []
+        if kb_id is not None:
+            scope = (
+                "WHERE EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
+                "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
+            )
+            params.append(kb_id)
+        row = conn.execute(
+            f"""SELECT COUNT(*) AS document_count,
+                       COALESCE(SUM(CASE WHEN d.status='failed' THEN 1 ELSE 0 END), 0) AS failed_count,
+                       COALESCE(SUM(CASE WHEN d.status='completed' AND d.total_chunks=0 THEN 1 ELSE 0 END), 0) AS empty_count,
+                       COALESCE(SUM(CASE WHEN d.status='completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+                       COALESCE(SUM(d.total_chunks), 0) AS chunk_count
+                FROM documents d {scope}""",
+            params,
+        ).fetchone()
+        duplicate_params = list(params)
+        duplicate_scope = ""
+        if kb_id is not None:
+            duplicate_scope = (
+                "WHERE EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
+                "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
+            )
+        duplicate_row = conn.execute(
+            f"""SELECT COUNT(*) AS duplicate_group_count
+                FROM (
+                    SELECT d.file_path, d.file_size
+                    FROM documents d {duplicate_scope}
+                    GROUP BY d.file_path, d.file_size
+                    HAVING COUNT(*) > 1
+                )""",
+            duplicate_params,
+        ).fetchone()
+        conn.close()
+        return {
+            "knowledge_base_id": kb_id,
+            "document_count": int(row["document_count"] or 0),
+            "completed_count": int(row["completed_count"] or 0),
+            "failed_count": int(row["failed_count"] or 0),
+            "empty_count": int(row["empty_count"] or 0),
+            "chunk_count": int(row["chunk_count"] or 0),
+            "duplicate_group_count": int(duplicate_row["duplicate_group_count"] or 0),
+        }
+
     def delete_knowledge_base(self, kb_id) -> bool:
         conn = self.get_connection()
         conn.execute("DELETE FROM document_knowledge_bases WHERE kb_id=?", (kb_id,))
@@ -548,6 +711,22 @@ CREATE TABLE IF NOT EXISTS document_knowledge_bases (
     FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS document_tags (
+    document_id INTEGER NOT NULL,
+    tag TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (document_id, tag),
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS document_annotations (
+    document_id INTEGER PRIMARY KEY,
+    note TEXT DEFAULT '',
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL,
@@ -563,6 +742,7 @@ CREATE INDEX IF NOT EXISTS idx_document_kbs_document_id ON document_knowledge_ba
 CREATE INDEX IF NOT EXISTS idx_document_kbs_kb_id ON document_knowledge_bases(kb_id);
 CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
 CREATE INDEX IF NOT EXISTS idx_documents_kb_id ON documents(kb_id);
+CREATE INDEX IF NOT EXISTS idx_document_tags_document_id ON document_tags(document_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(content, document_id, content=chunks, content_rowid=id);
 CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN

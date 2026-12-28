@@ -41,10 +41,10 @@ class RecordingDatabase:
 
     def search_content(
         self, keywords, kb_id=None, match_mode="all", limit=500,
-        file_types=None, offset=0, sort_by="relevance"
+        file_types=None, offset=0, sort_by="relevance", tag=None, favorite_only=False
     ):
         self.calls.append(
-            ("search_content", keywords, kb_id, match_mode, limit, file_types, offset, sort_by)
+            ("search_content", keywords, kb_id, match_mode, limit, file_types, offset, sort_by, tag, favorite_only)
         )
         return [{"id": 3}]
 
@@ -76,7 +76,7 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
         self.assertEqual(result, [{"id": 3}])
         self.assertEqual(
             self.database.calls[-1],
-            ("search_content", "python", 4, "any", 20, None, 0, "relevance"),
+            ("search_content", "python", 4, "any", 20, None, 0, "relevance", None, False),
         )
 
     def test_search_passes_file_type_filter(self):
@@ -84,7 +84,7 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
 
         self.assertEqual(
             self.database.calls[-1],
-            ("search_content", "python", None, "all", 500, ["pdf", "md"], 0, "relevance"),
+            ("search_content", "python", None, "all", 500, ["pdf", "md"], 0, "relevance", None, False),
         )
 
     def test_search_passes_pagination_and_sorting(self):
@@ -92,7 +92,15 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
 
         self.assertEqual(
             self.database.calls[-1],
-            ("search_content", "python", None, "all", 30, None, 60, "filename"),
+            ("search_content", "python", None, "all", 30, None, 60, "filename", None, False),
+        )
+
+    def test_search_passes_asset_filters(self):
+        self.service.search_content("python", tag="重点", favorite_only=True)
+
+        self.assertEqual(
+            self.database.calls[-1],
+            ("search_content", "python", None, "all", 500, None, 0, "relevance", "重点", True),
         )
 
     def test_knowledge_base_and_document_queries_delegate_to_database(self):

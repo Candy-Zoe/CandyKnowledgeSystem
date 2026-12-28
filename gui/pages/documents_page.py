@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QTableWidget, QTableWidgetItem, QLineEdit, QComboBox,
-    QMessageBox, QDialog, QPlainTextEdit, QInputDialog
+    QMessageBox, QDialog, QPlainTextEdit, QInputDialog, QCheckBox
 )
 from PySide6.QtCore import Qt
 import sys
@@ -12,10 +12,12 @@ from core.service_factory import create_knowledge_base_service
 
 
 class DocumentDetailDialog(QDialog):
-    """文档内容查看对话框（只读）"""
+    """文档内容查看与元数据编辑对话框。"""
 
-    def __init__(self, doc, content, parent=None):
+    def __init__(self, doc, content, service=None, parent=None):
         super().__init__(parent)
+        self.doc = doc
+        self.service = service
         self.setWindowTitle(f"文档内容 - {doc['original_name']}")
         self.setMinimumSize(800, 600)
         self.setStyleSheet("""
@@ -29,14 +31,46 @@ class DocumentDetailDialog(QDialog):
         info.setStyleSheet("color: #4b5563; font-size: 13px;")
         layout.addWidget(info)
 
+        metadata_row = QHBoxLayout()
+        metadata_row.addWidget(QLabel("标签:"))
+        self.tag_input = QLineEdit()
+        self.tag_input.setPlaceholderText("多个标签用逗号分隔")
+        self.tag_input.setText(doc.get("tags", ""))
+        metadata_row.addWidget(self.tag_input, 1)
+        self.favorite_check = QCheckBox("收藏")
+        self.favorite_check.setChecked(bool(doc.get("is_favorite", False)))
+        metadata_row.addWidget(self.favorite_check)
+        layout.addLayout(metadata_row)
+
+        layout.addWidget(QLabel("备注:"))
+        self.note_edit = QPlainTextEdit()
+        self.note_edit.setPlaceholderText("记录这份文档的用途、结论或后续动作")
+        self.note_edit.setPlainText(doc.get("note", ""))
+        self.note_edit.setMaximumHeight(100)
+        layout.addWidget(self.note_edit)
+
         text_edit = QPlainTextEdit()
         text_edit.setPlainText(content)
         text_edit.setReadOnly(True)
         layout.addWidget(text_edit)
 
+        self.save_btn = QPushButton("保存元数据")
+        self.save_btn.clicked.connect(self.save_metadata)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
+        layout.addWidget(self.save_btn)
         layout.addWidget(close_btn)
+
+    def save_metadata(self):
+        if self.service:
+            tags = [tag.strip() for tag in self.tag_input.text().replace("，", ",").split(",")]
+            self.service.set_document_tags(self.doc["id"], tags)
+            self.service.set_document_favorite(self.doc["id"], self.favorite_check.isChecked())
+            self.service.set_document_note(self.doc["id"], self.note_edit.toPlainText())
+        self.doc["tags"] = ", ".join(sorted({tag.strip() for tag in self.tag_input.text().replace("，", ",").split(",") if tag.strip()}))
+        self.doc["is_favorite"] = self.favorite_check.isChecked()
+        self.doc["note"] = self.note_edit.toPlainText().strip()
+        self.accept()
 
 
 class DocumentsPage(QWidget):
@@ -66,16 +100,24 @@ class DocumentsPage(QWidget):
         self.kb_filter = QComboBox()
         self.kb_filter.setMinimumWidth(150)
         self.kb_filter.currentIndexChanged.connect(self.load_documents)
+        self.tag_filter = QLineEdit()
+        self.tag_filter.setPlaceholderText("按标签筛选")
+        self.tag_filter.setMinimumWidth(120)
+        self.tag_filter.textChanged.connect(self.filter_documents)
+        self.favorite_only = QCheckBox("只看收藏")
+        self.favorite_only.stateChanged.connect(self.filter_documents)
         refresh_btn = QPushButton("🔄 刷新")
         refresh_btn.clicked.connect(self.load_documents)
         filter_row.addWidget(self.search_input)
         filter_row.addWidget(self.kb_filter)
+        filter_row.addWidget(self.tag_filter)
+        filter_row.addWidget(self.favorite_only)
         filter_row.addWidget(refresh_btn)
         layout.addLayout(filter_row)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(8)
-        self.table.setHorizontalHeaderLabels(["ID", "文件名", "知识库", "类型", "大小", "分块数", "状态", "创建时间"])
+        self.table.setColumnCount(10)
+        self.table.setHorizontalHeaderLabels(["ID", "文件名", "知识库", "类型", "大小", "分块数", "状态", "标签", "收藏", "创建时间"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -116,9 +158,27 @@ class DocumentsPage(QWidget):
         try:
             kb_id = self.kb_filter.currentData()
             docs = self._get_service().list_documents_by_knowledge_base(kb_id) if kb_id else self._get_service().list_documents()
-            self.populate_table(docs)
+            self.populate_table(self._apply_filters(docs))
         except Exception as e:
             print(f"加载文档失败: {e}")
+
+    def _apply_filters(self, docs):
+        keyword = self.search_input.text().lower().strip()
+        tag_keyword = self.tag_filter.text().lower().strip()
+        if keyword:
+            docs = [doc for doc in docs if keyword in doc.get("original_name", "").lower()]
+        if tag_keyword:
+            docs = [
+                doc for doc in docs
+                if tag_keyword in {
+                    tag.strip().lower()
+                    for tag in str(doc.get("tags", "")).split(",")
+                    if tag.strip()
+                }
+            ]
+        if self.favorite_only.isChecked():
+            docs = [doc for doc in docs if doc.get("is_favorite")]
+        return docs
 
     def populate_table(self, docs):
         self.table.setRowCount(len(docs))
@@ -138,17 +198,16 @@ class DocumentsPage(QWidget):
             elif doc["status"] == "edit_failed":
                 status_item.setForeground(Qt.red)
             self.table.setItem(row, 6, status_item)
-            self.table.setItem(row, 7, QTableWidgetItem(doc.get("created_at", "")))
+            self.table.setItem(row, 7, QTableWidgetItem(doc.get("tags", "")))
+            self.table.setItem(row, 8, QTableWidgetItem("是" if doc.get("is_favorite") else ""))
+            self.table.setItem(row, 9, QTableWidgetItem(doc.get("created_at", "")))
         self.table.resizeColumnsToContents()
 
     def filter_documents(self):
-        keyword = self.search_input.text().lower()
         try:
             kb_id = self.kb_filter.currentData()
             docs = self._get_service().list_documents_by_knowledge_base(kb_id) if kb_id else self._get_service().list_documents()
-            if keyword:
-                docs = [d for d in docs if keyword in d["original_name"].lower()]
-            self.populate_table(docs)
+            self.populate_table(self._apply_filters(docs))
         except Exception:
             pass
 
@@ -166,8 +225,9 @@ class DocumentsPage(QWidget):
         try:
             doc = self._get_service().get_document(doc_id)
             content = self._get_service().get_document_content(doc_id)
-            dialog = DocumentDetailDialog(doc, content, self)
-            dialog.exec()
+            dialog = DocumentDetailDialog(doc, content, service=self._get_service(), parent=self)
+            if dialog.exec():
+                self.load_documents()
         except Exception as e:
             QMessageBox.warning(self, "错误", str(e))
 

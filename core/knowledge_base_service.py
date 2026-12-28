@@ -16,6 +16,9 @@ class KnowledgeBaseService:
     def get_knowledge_base_stats(self, kb_id):
         return self.database.get_knowledge_base_stats(kb_id)
 
+    def get_maintenance_report(self, kb_id=None):
+        return self.database.get_maintenance_report(kb_id=kb_id)
+
     def delete_knowledge_base(self, kb_id):
         return self.database.delete_knowledge_base(kb_id)
 
@@ -34,6 +37,18 @@ class KnowledgeBaseService:
     def get_document_content(self, doc_id):
         return self.database.get_document_content(doc_id)
 
+    def set_document_tags(self, doc_id, tags):
+        return self.database.set_document_tags(doc_id, tags)
+
+    def get_document_annotations(self, doc_id):
+        return self.database.get_document_annotations(doc_id)
+
+    def set_document_favorite(self, doc_id, favorite):
+        return self.database.set_document_favorite(doc_id, favorite)
+
+    def set_document_note(self, doc_id, note):
+        return self.database.set_document_note(doc_id, note)
+
     def search_content(
         self,
         keywords,
@@ -43,6 +58,8 @@ class KnowledgeBaseService:
         file_types=None,
         offset=0,
         sort_by="relevance",
+        tag=None,
+        favorite_only=False,
     ):
         return self.database.search_content(
             keywords,
@@ -52,6 +69,8 @@ class KnowledgeBaseService:
             file_types=file_types,
             offset=offset,
             sort_by=sort_by,
+            tag=tag,
+            favorite_only=favorite_only,
         )
 
     def get_chunk_context(self, chunk_id, radius=1):

@@ -55,6 +55,10 @@ class SearchExperienceTests(unittest.TestCase):
             self.pdf_id,
             [{"chunk_index": 0, "content": "Python PDF 参考资料", "token_count": 5}],
         )
+        self.database.set_document_tags(self.high_relevance_id, ["python", "重点"])
+        self.database.set_document_favorite(self.high_relevance_id, True)
+        self.database.set_document_tags(self.pdf_id, ["参考"])
+        self.database.set_document_favorite(self.pdf_id, True)
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -100,6 +104,21 @@ class SearchExperienceTests(unittest.TestCase):
         results = self.database.search_content("Python", sort_by="filename")
 
         self.assertEqual(results[0]["original_name"], "a-python-low.md")
+
+    def test_search_can_filter_by_tag_and_returns_asset_metadata(self):
+        results = self.database.search_content("Python", tag="python")
+
+        self.assertEqual([result["document_id"] for result in results], [self.high_relevance_id])
+        self.assertEqual(results[0]["tags"], "python, 重点")
+        self.assertTrue(results[0]["is_favorite"])
+
+    def test_search_can_filter_to_favorites(self):
+        results = self.database.search_content("Python", favorite_only=True)
+
+        self.assertEqual(
+            {result["document_id"] for result in results},
+            {self.high_relevance_id, self.pdf_id},
+        )
 
 
 if __name__ == "__main__":

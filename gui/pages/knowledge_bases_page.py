@@ -37,11 +37,18 @@ class KnowledgeBasesPage(QWidget):
         delete_btn.clicked.connect(self.delete_selected)
         refresh_btn = QPushButton("刷新")
         refresh_btn.clicked.connect(self.load_data)
+        self.health_btn = QPushButton("健康检查")
+        self.health_btn.clicked.connect(self.show_health_report)
         btn_row.addWidget(add_btn)
         btn_row.addWidget(delete_btn)
         btn_row.addWidget(refresh_btn)
+        btn_row.addWidget(self.health_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
+
+        self.health_label = QLabel("健康检查：尚未执行")
+        self.health_label.setStyleSheet("color: #4b5563; font-size: 12px;")
+        layout.addWidget(self.health_label)
 
         self.table = QTableWidget()
         self.table.setColumnCount(8)
@@ -151,3 +158,21 @@ class KnowledgeBasesPage(QWidget):
                 self.load_data()
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))
+
+    def show_health_report(self):
+        row = self.table.currentRow()
+        kb_id = int(self.table.item(row, 0).text()) if row >= 0 else None
+        try:
+            report = self._get_service().get_maintenance_report(kb_id)
+            scope = "当前知识库" if kb_id else "全部知识库"
+            message = (
+                f"{scope}\n"
+                f"文档：{report['document_count']}（完成 {report['completed_count']}，失败 {report['failed_count']}）\n"
+                f"空分块文档：{report['empty_count']}\n"
+                f"重复文件组：{report['duplicate_group_count']}\n"
+                f"分块总数：{report['chunk_count']}"
+            )
+            self.health_label.setText(message.replace("\n", "　"))
+            QMessageBox.information(self, "知识库健康检查", message)
+        except Exception as e:
+            QMessageBox.warning(self, "检查失败", str(e))

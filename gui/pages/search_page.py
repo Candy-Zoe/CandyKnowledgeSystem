@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QLineEdit, QComboBox, QTableWidget, QTableWidgetItem,
-    QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea
+    QLineEdit, QComboBox, QTableWidget, QTableWidgetItem, QCheckBox,
+    QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea, QFileDialog
 )
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
@@ -13,6 +13,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
 from core.service_factory import create_knowledge_base_service
+from core.export_service import ResultExportService
 
 
 class PdfPagePreviewDialog(QDialog):
@@ -244,6 +245,12 @@ class SearchPage(QWidget):
         self.file_type_combo.setMinimumWidth(120)
         self.file_type_combo.addItem("所有类型", None)
 
+        self.tag_input = QLineEdit()
+        self.tag_input.setPlaceholderText("标签筛选")
+        self.tag_input.setMinimumWidth(100)
+
+        self.favorite_only = QCheckBox("只看收藏")
+
         self.sort_combo = QComboBox()
         self.sort_combo.setMinimumWidth(120)
         self.sort_combo.addItem("相关度优先", "relevance")
@@ -257,6 +264,8 @@ class SearchPage(QWidget):
         search_row.addWidget(self.mode_combo)
         search_row.addWidget(self.kb_combo)
         search_row.addWidget(self.file_type_combo)
+        search_row.addWidget(self.tag_input)
+        search_row.addWidget(self.favorite_only)
         search_row.addWidget(self.sort_combo)
         search_row.addWidget(search_btn)
         layout.addLayout(search_row)
@@ -266,9 +275,9 @@ class SearchPage(QWidget):
         layout.addWidget(self.status_label)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(9)
+        self.table.setColumnCount(11)
         self.table.setHorizontalHeaderLabels([
-            "文件", "类型", "相关度", "页码", "片段", "命中来源", "命中词", "摘要", "路径"
+            "文件", "类型", "相关度", "页码", "片段", "命中来源", "命中词", "标签", "收藏", "摘要", "路径"
         ])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -307,11 +316,15 @@ class SearchPage(QWidget):
         self.load_more_btn = QPushButton("加载更多")
         self.load_more_btn.clicked.connect(self.load_more_results)
         self.load_more_btn.setEnabled(False)
+        self.export_btn = QPushButton("导出结果")
+        self.export_btn.clicked.connect(self.export_results)
+        self.export_btn.setEnabled(False)
         refresh_btn = QPushButton("刷新知识库")
         refresh_btn.clicked.connect(self.load_knowledge_bases)
         btn_row.addWidget(open_btn)
         btn_row.addWidget(open_file_btn)
         btn_row.addWidget(self.load_more_btn)
+        btn_row.addWidget(self.export_btn)
         btn_row.addWidget(refresh_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -375,6 +388,8 @@ class SearchPage(QWidget):
                 match_mode=self.mode_combo.currentData(),
                 file_types=([self.file_type_combo.currentData()]
                             if self.file_type_combo.currentData() else None),
+                tag=self.tag_input.text().strip() or None,
+                favorite_only=self.favorite_only.isChecked(),
                 limit=self.search_page_size + 1,
                 offset=self.search_offset,
                 sort_by=self.sort_combo.currentData() or "relevance",
@@ -387,6 +402,7 @@ class SearchPage(QWidget):
                 self.results.extend(page_results)
             self.search_offset += len(page_results)
             self.load_more_btn.setEnabled(self.has_more_results)
+            self.export_btn.setEnabled(bool(self.results))
             self.populate_table()
             file_count = len({item.get("document_id") for item in self.results})
             if self.results:
@@ -402,7 +418,29 @@ class SearchPage(QWidget):
         except Exception as e:
             self.has_more_results = False
             self.load_more_btn.setEnabled(False)
+            self.export_btn.setEnabled(False)
             QMessageBox.warning(self, "搜索失败", str(e))
+
+    def export_results(self):
+        if not self.results:
+            return
+        output_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出检索结果",
+            "search_results.md",
+            "Markdown (*.md);;文本文件 (*.txt);;CSV 文件 (*.csv)",
+        )
+        if not output_path:
+            return
+        suffix = os.path.splitext(output_path)[1].lower().lstrip(".")
+        if suffix not in {"md", "txt", "csv"}:
+            output_path += ".md"
+            suffix = "md"
+        try:
+            count = ResultExportService.export(self.results, output_path, suffix)
+            QMessageBox.information(self, "导出完成", f"已导出 {count} 条结果：\n{output_path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
 
     def populate_table(self):
         self.table.setUpdatesEnabled(False)
@@ -427,12 +465,14 @@ class SearchPage(QWidget):
             )
             self.table.setItem(row, 5, QTableWidgetItem(source_text))
             self.table.setItem(row, 6, QTableWidgetItem(", ".join(item.get("matched_terms", []))))
+            self.table.setItem(row, 7, QTableWidgetItem(item.get("tags", "")))
+            self.table.setItem(row, 8, QTableWidgetItem("是" if item.get("is_favorite") else ""))
             snippet_item = QTableWidgetItem(item.get("snippet", ""))
             snippet_item.setToolTip(item.get("content", ""))
-            self.table.setItem(row, 7, snippet_item)
+            self.table.setItem(row, 9, snippet_item)
             path_item = QTableWidgetItem(item.get("file_path", ""))
             path_item.setToolTip(item.get("file_path", ""))
-            self.table.setItem(row, 8, path_item)
+            self.table.setItem(row, 10, path_item)
         self.table.setColumnWidth(0, 190)
         self.table.setColumnWidth(1, 70)
         self.table.setColumnWidth(2, 70)
@@ -440,8 +480,10 @@ class SearchPage(QWidget):
         self.table.setColumnWidth(4, 70)
         self.table.setColumnWidth(5, 90)
         self.table.setColumnWidth(6, 150)
-        self.table.setColumnWidth(7, 520)
-        self.table.setColumnWidth(8, 260)
+        self.table.setColumnWidth(7, 150)
+        self.table.setColumnWidth(8, 55)
+        self.table.setColumnWidth(9, 520)
+        self.table.setColumnWidth(10, 260)
         self.table.setUpdatesEnabled(True)
 
     def preview_selected(self):
