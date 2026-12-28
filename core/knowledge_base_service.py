@@ -77,6 +77,30 @@ class KnowledgeBaseService:
             favorite_only=favorite_only,
         )
 
+    def search_documents(
+        self,
+        keywords,
+        kb_id=None,
+        match_mode="all",
+        limit=500,
+        file_types=None,
+        offset=0,
+        sort_by="relevance",
+        tag=None,
+        favorite_only=False,
+    ):
+        return self.database.search_documents(
+            keywords,
+            kb_id=kb_id,
+            match_mode=match_mode,
+            limit=limit,
+            file_types=file_types,
+            offset=offset,
+            sort_by=sort_by,
+            tag=tag,
+            favorite_only=favorite_only,
+        )
+
     def get_chunk_context(self, chunk_id, radius=1):
         return self.database.get_chunk_context(chunk_id, radius=radius)
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 class ResultExportService:
-    HEADERS = ["文件名", "类型", "页码", "相关度", "命中词", "摘要", "原文路径"]
+    HEADERS = ["文件名", "类型", "页码", "命中分块", "相关度", "命中词", "摘要", "原文路径"]
 
     @classmethod
     def export(cls, results, output_path, file_format) -> int:
@@ -25,7 +25,14 @@ class ResultExportService:
 
     @staticmethod
     def _normalize(result):
-        page = result.get("page_number") or "-"
+        pages = result.get("matched_pages")
+        if pages:
+            page = ", ".join(str(value) for value in pages)
+        else:
+            page = result.get("page_number") or "-"
+        matched_chunk_count = result.get("matched_chunk_count")
+        if matched_chunk_count is None:
+            matched_chunk_count = 1 if result.get("id") is not None else 0
         score = result.get("relevance_score")
         if score is None:
             score = "-"
@@ -35,6 +42,7 @@ class ResultExportService:
             "文件名": result.get("original_name", ""),
             "类型": result.get("file_type", ""),
             "页码": str(page),
+            "命中分块": str(matched_chunk_count),
             "相关度": str(score),
             "命中词": ", ".join(result.get("matched_terms") or []),
             "摘要": result.get("snippet") or result.get("content", ""),

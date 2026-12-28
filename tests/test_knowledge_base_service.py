@@ -48,6 +48,15 @@ class RecordingDatabase:
         )
         return [{"id": 3}]
 
+    def search_documents(
+        self, keywords, kb_id=None, match_mode="all", limit=500,
+        file_types=None, offset=0, sort_by="relevance", tag=None, favorite_only=False
+    ):
+        self.calls.append(
+            ("search_documents", keywords, kb_id, match_mode, limit, file_types, offset, sort_by, tag, favorite_only)
+        )
+        return [{"document_id": 4}]
+
     def get_chunk_context(self, chunk_id, radius=1):
         self.calls.append(("get_chunk_context", chunk_id, radius))
         return {"id": chunk_id}
@@ -101,6 +110,25 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
         self.assertEqual(
             self.database.calls[-1],
             ("search_content", "python", None, "all", 500, None, 0, "relevance", "重点", True),
+        )
+
+    def test_document_search_passes_all_filters_and_pagination(self):
+        result = self.service.search_documents(
+            "python",
+            kb_id=4,
+            match_mode="any",
+            limit=20,
+            file_types=["pdf"],
+            offset=40,
+            sort_by="filename",
+            tag="重点",
+            favorite_only=True,
+        )
+
+        self.assertEqual(result, [{"document_id": 4}])
+        self.assertEqual(
+            self.database.calls[-1],
+            ("search_documents", "python", 4, "any", 20, ["pdf"], 40, "filename", "重点", True),
         )
 
     def test_knowledge_base_and_document_queries_delegate_to_database(self):
