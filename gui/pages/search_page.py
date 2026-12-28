@@ -560,8 +560,6 @@ class SearchPage(QWidget):
             score_item.setTextAlignment(Qt.AlignCenter)
             score_item.setToolTip("相关度越高，结果越靠前")
             self.table.setItem(row, 2, score_item)
-            page_number = item.get("page_number")
-            self.table.setItem(row, 3, QTableWidgetItem(str(page_number) if page_number else "-"))
             chunk_count = item.get("matched_chunk_count", 0)
             self.table.setItem(row, 3, QTableWidgetItem(str(chunk_count)))
             page_text = ", ".join(str(page) for page in item.get("matched_pages", [])) or "-"
