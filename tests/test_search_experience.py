@@ -120,6 +120,63 @@ class SearchExperienceTests(unittest.TestCase):
             {self.high_relevance_id, self.pdf_id},
         )
 
+    def test_document_search_aggregates_hits_and_pages_per_document(self):
+        document_id = self.database.create_document(
+            "python-guide.md",
+            "python-guide.md",
+            "md",
+            100,
+            "C:/docs/python-guide.md",
+        )
+        self.database.create_chunks(
+            document_id,
+            [
+                {"chunk_index": 0, "content": "Python 缓存 [第 2 页]", "token_count": 3},
+                {"chunk_index": 1, "content": "Python Python 优化 [第 2 页]", "token_count": 3},
+                {"chunk_index": 2, "content": "Python 检索 [第 5 页]", "token_count": 3},
+            ],
+        )
+
+        results = self.database.search_documents("Python")
+
+        aggregated = next(item for item in results if item["document_id"] == document_id)
+        self.assertEqual(aggregated["matched_chunk_count"], 3)
+        self.assertEqual(aggregated["matched_pages"], [2, 5])
+        self.assertEqual(aggregated["match_sources"], ["content", "filename"])
+        self.assertEqual(aggregated["matched_terms"], ["Python"])
+        self.assertEqual(len(aggregated["chunks"]), 3)
+        self.assertEqual(aggregated["chunks"][0]["document_id"], document_id)
+        self.assertEqual(
+            aggregated["relevance_score"],
+            max(chunk["relevance_score"] for chunk in aggregated["chunks"]),
+        )
+        self.assertIn("Python Python", aggregated["snippet"])
+
+    def test_document_search_keeps_filename_only_document_without_chunks(self):
+        document_id = self.database.create_document(
+            "python-empty.md",
+            "python-empty.md",
+            "md",
+            0,
+            "C:/docs/python-empty.md",
+        )
+
+        results = self.database.search_documents("Python")
+
+        result = next(item for item in results if item["document_id"] == document_id)
+        self.assertEqual(result["matched_chunk_count"], 0)
+        self.assertEqual(result["chunks"], [])
+        self.assertEqual(result["match_sources"], ["filename"])
+        self.assertIn("文件名命中", result["snippet"])
+
+    def test_document_search_paginates_unique_documents(self):
+        first_page = self.database.search_documents("Python", limit=1, offset=0)
+        second_page = self.database.search_documents("Python", limit=1, offset=1)
+
+        self.assertEqual(len(first_page), 1)
+        self.assertEqual(len(second_page), 1)
+        self.assertNotEqual(first_page[0]["document_id"], second_page[0]["document_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

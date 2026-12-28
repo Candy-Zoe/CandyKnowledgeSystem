@@ -479,6 +479,201 @@ class DatabaseManager:
             )
         return result[offset:offset + limit]
 
+    def search_documents(
+        self,
+        keywords: str,
+        kb_id=None,
+        match_mode="all",
+        limit=500,
+        file_types=None,
+        offset=0,
+        sort_by="relevance",
+        tag=None,
+        favorite_only=False,
+    ) -> list:
+        """按文档聚合检索结果，同一文档只返回一行。"""
+        terms = self._normalize_search_terms(keywords)
+        if not terms:
+            return []
+
+        try:
+            limit = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            limit = 500
+        try:
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            offset = 0
+        sort_by = "filename" if str(sort_by).lower() == "filename" else "relevance"
+        normalized_tag = str(tag or "").strip()
+
+        if isinstance(file_types, str):
+            file_types = [file_types]
+        normalized_types = [
+            str(file_type).strip().lower().lstrip(".")
+            for file_type in (file_types or [])
+            if str(file_type).strip()
+        ]
+        match_operator = " AND " if match_mode == "all" else " OR "
+
+        conn = self.get_connection()
+        params = []
+        term_clauses = []
+        for term in terms:
+            term_clauses.append(
+                "("
+                "COALESCE(c.content, '') LIKE ? COLLATE NOCASE "
+                "OR d.original_name LIKE ? COLLATE NOCASE "
+                "OR c.id IN (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?)"
+                ")"
+            )
+            like_term = f"%{term}%"
+            params.extend([like_term, like_term, self._escape_fts_term(term)])
+
+        where_parts = [f"({match_operator.join(term_clauses)})"]
+        if kb_id:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
+                "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
+            )
+            params.append(kb_id)
+        if normalized_types:
+            placeholders = ", ".join("?" for _ in normalized_types)
+            where_parts.append(f"LOWER(LTRIM(d.file_type, '.')) IN ({placeholders})")
+            params.extend(normalized_types)
+        if normalized_tag:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_tags dt "
+                "WHERE dt.document_id=d.id AND dt.tag=?)"
+            )
+            params.append(normalized_tag)
+        if favorite_only:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM document_annotations da "
+                "WHERE da.document_id=d.id AND da.is_favorite=1)"
+            )
+
+        candidate_limit = min(max((offset + limit) * 10, limit, 1000), 10000)
+        params.append(candidate_limit)
+        try:
+            rows = conn.execute(
+                f"""SELECT c.*, d.id AS joined_document_id,
+                           d.original_name, d.file_type, d.file_path, d.kb_id, d.total_chunks,
+                           d.status, d.created_at
+                    FROM documents d
+                    LEFT JOIN chunks c ON c.document_id=d.id
+                    WHERE {' AND '.join(where_parts)}
+                    ORDER BY d.id DESC, c.chunk_index ASC
+                    LIMIT ?""",
+                params,
+            ).fetchall()
+        except Exception:
+            rows = []
+
+        metadata = self._get_document_metadata_map(
+            conn,
+            sorted({
+                row["document_id"] if row["document_id"] is not None
+                else row["joined_document_id"]
+                for row in rows
+            }),
+        )
+        conn.close()
+
+        grouped = {}
+        for row in rows:
+            item = dict(row)
+            document_id = item.get("document_id")
+            if document_id is None:
+                document_id = item.get("joined_document_id")
+            item["document_id"] = document_id
+            item.update(metadata.get(document_id, {"tags": "", "is_favorite": False, "note": ""}))
+            item["matched_terms"] = [
+                term for term in terms
+                if term.lower() in (item.get("content") or "").lower()
+                or term.lower() in (item.get("original_name") or "").lower()
+            ]
+            item["match_sources"] = self._match_sources(item, terms)
+            item["page_number"] = self._infer_page_number(item.get("content", ""))
+            item["snippet"] = self._make_snippet(item.get("content", ""), terms)
+            if "filename" in item["match_sources"] and "content" not in item["match_sources"]:
+                item["snippet"] = (
+                    f"文件名命中：{item.get('original_name', '')}；"
+                    f"{item['snippet']}"
+                )
+            item["relevance_score"] = self._calculate_relevance(item, terms)
+
+            document = grouped.setdefault(
+                document_id,
+                {
+                    key: item.get(key)
+                    for key in (
+                        "document_id", "original_name", "file_type", "file_path", "kb_id",
+                        "total_chunks", "status", "created_at", "tags", "is_favorite", "note",
+                    )
+                },
+            )
+            document.setdefault("matched_terms", [])
+            document.setdefault("match_sources", [])
+            document.setdefault("matched_pages", [])
+            document.setdefault("chunks", [])
+
+            for value in item["matched_terms"]:
+                if value not in document["matched_terms"]:
+                    document["matched_terms"].append(value)
+            for value in item["match_sources"]:
+                if value not in document["match_sources"]:
+                    document["match_sources"].append(value)
+
+            if item["match_sources"] and "content" in item["match_sources"] and item.get("id") is not None:
+                chunk = {
+                    key: item.get(key)
+                    for key in (
+                        "id", "document_id", "chunk_index", "page_number", "relevance_score",
+                        "matched_terms", "match_sources", "snippet", "content",
+                    )
+                }
+                document["chunks"].append(chunk)
+                if item["page_number"] is not None and item["page_number"] not in document["matched_pages"]:
+                    document["matched_pages"].append(item["page_number"])
+
+            current_score = document.get("relevance_score", -1)
+            if item["relevance_score"] > current_score:
+                document["relevance_score"] = item["relevance_score"]
+                document["snippet"] = item["snippet"]
+                document["representative_chunk_id"] = item.get("id")
+
+        result = []
+        for document in grouped.values():
+            document["matched_pages"].sort()
+            document["chunks"].sort(
+                key=lambda chunk: (
+                    -chunk.get("relevance_score", 0),
+                    chunk.get("chunk_index", 0),
+                )
+            )
+            document["matched_chunk_count"] = len(document["chunks"])
+            document.setdefault("snippet", "")
+            document.setdefault("relevance_score", 0.0)
+            result.append(document)
+
+        if sort_by == "filename":
+            result.sort(
+                key=lambda item: (
+                    (item.get("original_name") or "").lower(),
+                    -item.get("relevance_score", 0),
+                )
+            )
+        else:
+            result.sort(
+                key=lambda item: (
+                    -item.get("relevance_score", 0),
+                    -item.get("matched_chunk_count", 0),
+                    (item.get("original_name") or "").lower(),
+                )
+            )
+        return result[offset:offset + limit]
+
     def get_chunk_context(self, chunk_id: int, radius=1) -> dict:
         """返回命中分块及前后相邻分块，供原文预览使用。"""
         conn = self.get_connection()
