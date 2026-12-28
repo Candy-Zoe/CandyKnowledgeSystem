@@ -117,6 +117,10 @@ class DocumentsPage(QWidget):
         self.tag_filter.setPlaceholderText("按标签筛选")
         self.tag_filter.setMinimumWidth(120)
         self.tag_filter.textChanged.connect(self.filter_documents)
+        self.file_type_filter = QComboBox()
+        self.file_type_filter.setMinimumWidth(100)
+        self.file_type_filter.addItem("所有类型", None)
+        self.file_type_filter.currentIndexChanged.connect(self.load_documents)
         self.status_filter = QComboBox()
         self.status_filter.setMinimumWidth(120)
         self.status_filter.addItem("全部状态", None)
@@ -133,6 +137,7 @@ class DocumentsPage(QWidget):
         filter_row.addWidget(self.search_input)
         filter_row.addWidget(self.kb_filter)
         filter_row.addWidget(self.tag_filter)
+        filter_row.addWidget(self.file_type_filter)
         filter_row.addWidget(self.status_filter)
         filter_row.addWidget(self.favorite_only)
         filter_row.addWidget(refresh_btn)
@@ -177,14 +182,53 @@ class DocumentsPage(QWidget):
         try:
             for kb in self._get_service().list_knowledge_bases():
                 self.kb_filter.addItem(kb["name"], kb["id"])
+            self.load_file_types()
         except Exception:
             pass
+
+    def load_file_types(self):
+        current = self.file_type_filter.currentData()
+        self.file_type_filter.blockSignals(True)
+        self.file_type_filter.clear()
+        self.file_type_filter.addItem("所有类型", None)
+        try:
+            for file_type in self._get_service().list_file_types(self.kb_filter.currentData()):
+                self.file_type_filter.addItem(str(file_type).upper(), file_type)
+        except Exception:
+            pass
+        if current:
+            index = self.file_type_filter.findData(current)
+            if index >= 0:
+                self.file_type_filter.setCurrentIndex(index)
+        self.file_type_filter.blockSignals(False)
+
+    def _current_document_filters(self):
+        filters = {}
+        keyword = self.search_input.text().strip()
+        tag = self.tag_filter.text().strip()
+        status = self.status_filter.currentData()
+        file_type = self.file_type_filter.currentData()
+        if keyword:
+            filters["keyword"] = keyword
+        if tag:
+            filters["tag"] = tag
+        if status:
+            filters["status"] = status
+        if file_type:
+            filters["file_type"] = file_type
+        if self.favorite_only.isChecked():
+            filters["favorite_only"] = True
+        return filters
 
     def load_documents(self):
         try:
             kb_id = self.kb_filter.currentData()
-            docs = self._get_service().list_documents_by_knowledge_base(kb_id) if kb_id else self._get_service().list_documents()
-            self.populate_table(self._apply_filters(docs))
+            filters = self._current_document_filters()
+            if kb_id:
+                docs = self._get_service().list_documents_by_knowledge_base(kb_id, **filters)
+            else:
+                docs = self._get_service().list_documents(**filters)
+            self.populate_table(docs)
         except Exception as e:
             print(f"加载文档失败: {e}")
 
@@ -238,12 +282,7 @@ class DocumentsPage(QWidget):
         self.table.resizeColumnsToContents()
 
     def filter_documents(self):
-        try:
-            kb_id = self.kb_filter.currentData()
-            docs = self._get_service().list_documents_by_knowledge_base(kb_id) if kb_id else self._get_service().list_documents()
-            self.populate_table(self._apply_filters(docs))
-        except Exception:
-            pass
+        self.load_documents()
 
     def _get_selected_doc_id(self) -> int:
         row = self.table.currentRow()

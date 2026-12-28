@@ -80,6 +80,7 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertTrue(hasattr(page, "favorite_only"))
         self.assertTrue(hasattr(page, "tag_filter"))
         self.assertTrue(hasattr(page, "status_filter"))
+        self.assertTrue(hasattr(page, "file_type_filter"))
         self.assertTrue(hasattr(page, "reparse_btn"))
         self.assertIn("标签", [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())])
         self.assertIn("收藏", [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())])
@@ -102,14 +103,25 @@ class DocumentMetadataTests(unittest.TestCase):
 
     def test_documents_page_filters_by_tag(self):
         class DocumentListService:
-            def list_documents(self):
-                return [
+            def __init__(self):
+                self.calls = []
+
+            def list_documents(self, **filters):
+                self.calls.append(filters)
+                docs = [
                     {"id": 1, "original_name": "a.md", "kb_names": "默认", "file_type": "md", "file_size": 1, "total_chunks": 1, "status": "completed", "tags": "python, 重点", "is_favorite": False, "created_at": ""},
                     {"id": 2, "original_name": "b.md", "kb_names": "默认", "file_type": "md", "file_size": 1, "total_chunks": 1, "status": "completed", "tags": "会议", "is_favorite": False, "created_at": ""},
                 ]
+                if filters.get("tag"):
+                    docs = [doc for doc in docs if filters["tag"] in doc["tags"].split(", ")]
+                return docs
 
-            def list_documents_by_knowledge_base(self, kb_id):
+            def list_documents_by_knowledge_base(self, kb_id, **filters):
+                self.calls.append(filters)
                 return self.list_documents()
+
+            def list_file_types(self, kb_id=None):
+                return ["md", "pdf"]
 
         page = DocumentsPage()
         page.service = DocumentListService()
@@ -117,6 +129,45 @@ class DocumentMetadataTests(unittest.TestCase):
         page.filter_documents()
         self.assertEqual(page.table.rowCount(), 1)
         self.assertEqual(page.table.item(0, 1).text(), "a.md")
+        self.assertEqual(page.service.calls[-1], {"tag": "python"})
+        page.deleteLater()
+
+    def test_documents_page_passes_all_filters_to_service(self):
+        class FilterRecordingService:
+            def __init__(self):
+                self.calls = []
+
+            def list_documents(self, **filters):
+                self.calls.append(("all", filters))
+                return []
+
+            def list_documents_by_knowledge_base(self, kb_id, **filters):
+                self.calls.append((kb_id, filters))
+                return []
+
+        page = DocumentsPage()
+        page.service = FilterRecordingService()
+        page.search_input.setText("guide")
+        page.tag_filter.setText("重点")
+        page.status_filter.setCurrentIndex(page.status_filter.findData("failed"))
+        page.favorite_only.setChecked(True)
+        page.file_type_filter.addItem("PDF", "pdf")
+        page.file_type_filter.setCurrentIndex(page.file_type_filter.findData("pdf"))
+        page.filter_documents()
+
+        self.assertEqual(
+            page.service.calls[-1],
+            (
+                "all",
+                {
+                    "keyword": "guide",
+                    "tag": "重点",
+                    "status": "failed",
+                    "file_type": "pdf",
+                    "favorite_only": True,
+                },
+            ),
+        )
         page.deleteLater()
 
     def test_list_documents_filters_keyword_tag_status_type_and_favorite(self):
