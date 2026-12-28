@@ -47,6 +47,15 @@ class KnowledgeBaseHealthTests(unittest.TestCase):
         self.assertEqual(report["empty_count"], 1)
         self.assertEqual(report["duplicate_group_count"], 1)
 
+    def test_duplicate_lookup_returns_other_documents_with_same_path_and_size(self):
+        first = self.db.create_document("a.md", "a.md", "md", 12, "/same/a.md", self.kb_id)
+        second = self.db.create_document("b.md", "b.md", "md", 12, "/same/a.md", self.kb_id)
+
+        duplicates = self.db.find_duplicate_documents(first)
+
+        self.assertEqual([document["id"] for document in duplicates], [second])
+        self.assertEqual(duplicates[0]["file_path"], "/same/a.md")
+
     def test_knowledge_base_page_exposes_health_check(self):
         page = KnowledgeBasesPage()
         self.assertTrue(hasattr(page, "health_btn"))

@@ -66,13 +66,39 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertTrue(dialog.save_btn.isEnabled())
         dialog.deleteLater()
 
+    def test_document_detail_dialog_can_show_duplicate_warning(self):
+        dialog = DocumentDetailDialog(
+            {"original_name": "guide.md", "file_type": "md", "status": "failed"},
+            "正文",
+            duplicate_docs=[{"id": 9, "original_name": "guide-copy.md"}],
+        )
+        self.assertIn("重复", dialog.duplicate_label.text())
+        dialog.deleteLater()
+
     def test_documents_page_has_favorite_filter_and_metadata_columns(self):
         page = DocumentsPage()
         self.assertTrue(hasattr(page, "favorite_only"))
         self.assertTrue(hasattr(page, "tag_filter"))
+        self.assertTrue(hasattr(page, "status_filter"))
+        self.assertTrue(hasattr(page, "reparse_btn"))
         self.assertIn("标签", [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())])
         self.assertIn("收藏", [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())])
         page.deleteLater()
+
+    def test_documents_page_status_filter_can_find_empty_chunks(self):
+        page = DocumentsPage()
+        page.status_filter.setCurrentIndex(page.status_filter.findData("empty"))
+        docs = [
+            {"id": 1, "original_name": "empty.md", "total_chunks": 0, "status": "completed", "tags": "", "is_favorite": False},
+            {"id": 2, "original_name": "ready.md", "total_chunks": 2, "status": "completed", "tags": "", "is_favorite": False},
+        ]
+        self.assertEqual([doc["id"] for doc in page._apply_filters(docs)], [1])
+        page.deleteLater()
+
+    def test_documents_page_only_allows_reparse_for_abnormal_documents(self):
+        self.assertTrue(DocumentsPage._is_reparseable({"status": "failed", "total_chunks": 0}))
+        self.assertTrue(DocumentsPage._is_reparseable({"status": "completed", "total_chunks": 0}))
+        self.assertFalse(DocumentsPage._is_reparseable({"status": "completed", "total_chunks": 2}))
 
     def test_documents_page_filters_by_tag(self):
         class DocumentListService:

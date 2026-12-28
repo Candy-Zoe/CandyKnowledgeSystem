@@ -11,12 +11,12 @@ from core.text_processor import TextProcessor
 
 def create_knowledge_base_service(db_path=None):
     database = DatabaseManager(str(db_path or config.DB_PATH))
-    return KnowledgeBaseService(database)
+    return KnowledgeBaseService(database, ingestion_service=create_ingestion_service(database=database))
 
 
-def create_ingestion_service(settings=None):
+def create_ingestion_service(settings=None, database=None):
     settings = settings or config.load_settings()
-    database = DatabaseManager(str(config.DB_PATH))
+    database = database or DatabaseManager(str(config.DB_PATH))
     parser = DocumentParser(
         max_pages=settings.get("max_pdf_pages", config.DEFAULT_SETTINGS["max_pdf_pages"]),
         page_sleep_ms=settings.get("page_sleep_ms", config.DEFAULT_SETTINGS["page_sleep_ms"]),

@@ -128,6 +128,98 @@ class IngestionService:
                 "total_chunks": 0,
             }
 
+    def reingest_document(
+        self,
+        doc_id: int,
+        on_progress: Optional[Callable[[dict], None]] = None,
+        file_index: int = 0,
+    ) -> dict:
+        """Re-parse an abnormal document in place, preserving its identity and metadata."""
+        document = self.database.get_document(doc_id)
+        if not document:
+            return {
+                "doc_id": doc_id,
+                "file_path": "",
+                "status": "rejected",
+                "message": "文档不存在",
+                "total_chunks": 0,
+            }
+
+        status = document.get("status")
+        total_chunks = int(document.get("total_chunks") or 0)
+        allowed = status in {"failed", "cancelled"} or (status == "completed" and total_chunks == 0)
+        if not allowed:
+            return {
+                "doc_id": doc_id,
+                "file_path": document.get("file_path", ""),
+                "status": "rejected",
+                "message": "只有失败、取消或空分块文档可以重解析",
+                "total_chunks": total_chunks,
+            }
+
+        file_path = document.get("file_path", "")
+        path = Path(file_path)
+        try:
+            file_size = path.stat().st_size
+        except OSError as exc:
+            return self._reingest_failed(document, str(exc), on_progress, file_index)
+
+        if self.max_file_size_bytes is not None and file_size > self.max_file_size_bytes:
+            message = (
+                f"文件过大 ({file_size // 1024 // 1024}MB > "
+                f"{self.max_file_size_bytes // 1024 // 1024}MB)"
+            )
+            return self._reingest_failed(document, message, on_progress, file_index)
+
+        file_type = document.get("file_type") or path.suffix.lower().lstrip(".")
+        try:
+            update_file_info = getattr(self.database, "update_document_file_info", None)
+            if update_file_info:
+                update_file_info(doc_id, file_size, file_type)
+            self.database.delete_document_chunks(doc_id)
+            self.database.update_document_chunks(doc_id, 0)
+            self.database.update_document_status(doc_id, "processing")
+            self._notify(on_progress, file_index, 0, "正在重新解析文档...")
+            text = self.parser.parse(str(path), file_type)
+            if not text:
+                return self._reingest_failed(document, "无法提取文本内容", on_progress, file_index)
+            self._notify(on_progress, file_index, 30, "正在重新分块...")
+            chunks = self.text_processor.chunk_text(text)
+            if not chunks:
+                return self._reingest_failed(document, "文本分块失败", on_progress, file_index)
+            self._notify(on_progress, file_index, 80, "正在更新数据库...")
+            self.database.create_chunks(doc_id, chunks)
+            self.database.update_document_chunks(doc_id, len(chunks))
+            self.database.update_document_status(doc_id, "completed")
+            self._notify(on_progress, file_index, 100, "重解析完成")
+            return {
+                "doc_id": doc_id,
+                "file_path": file_path,
+                "status": "completed",
+                "message": f"成功重解析 {len(chunks)} 个分块",
+                "total_chunks": len(chunks),
+            }
+        except Exception as exc:
+            message = str(exc)
+            self.logger.error(f"{path.name}: 重解析失败 - {message}")
+            return self._reingest_failed(document, message, on_progress, file_index)
+
+    def _reingest_failed(self, document, message, on_progress, file_index):
+        doc_id = document.get("id", 0)
+        try:
+            self.database.update_document_status(doc_id, "failed", message)
+            self.database.update_document_chunks(doc_id, 0)
+        except Exception as exc:
+            self.logger.error(f"更新重解析失败状态失败: {exc}")
+        self._notify(on_progress, file_index, 100, message)
+        return {
+            "doc_id": doc_id,
+            "file_path": document.get("file_path", ""),
+            "status": "failed",
+            "message": message,
+            "total_chunks": 0,
+        }
+
     def ingest_files(
         self,
         file_paths: list[str],

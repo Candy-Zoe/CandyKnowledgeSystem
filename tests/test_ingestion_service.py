@@ -11,6 +11,7 @@ class FakeDatabase:
         self.documents = {}
         self.status_updates = []
         self.created_chunks = []
+        self.deleted_chunks = []
 
     def create_document(self, **kwargs):
         doc_id = self.next_doc_id
@@ -20,13 +21,29 @@ class FakeDatabase:
 
     def update_document_status(self, doc_id, status, error_message=None):
         self.status_updates.append((doc_id, status, error_message))
+        if doc_id in self.documents:
+            self.documents[doc_id]["status"] = status
+            self.documents[doc_id]["error_message"] = error_message
 
     def update_document_chunks(self, doc_id, total_chunks):
         self.documents[doc_id]["total_chunks"] = total_chunks
 
+    def update_document_file_info(self, doc_id, file_size, file_type=None):
+        self.documents[doc_id]["file_size"] = file_size
+        if file_type:
+            self.documents[doc_id]["file_type"] = file_type
+
     def create_chunks(self, doc_id, chunks):
         self.created_chunks.append((doc_id, chunks))
         return list(range(1, len(chunks) + 1))
+
+    def get_document(self, doc_id):
+        document = self.documents.get(doc_id)
+        return dict(document) if document else None
+
+    def delete_document_chunks(self, doc_id):
+        self.deleted_chunks.append(doc_id)
+        return True
 
 
 class FakeParser:
@@ -158,6 +175,57 @@ class IngestionServiceTests(unittest.TestCase):
 
             self.assertEqual([item["status"] for item in results], ["completed", "cancelled"])
             self.assertEqual(len(database.documents), 1)
+
+    def test_reingest_replaces_chunks_and_preserves_document_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = self.make_file(directory, "recover.txt")
+            database = FakeDatabase()
+            database.documents[7] = {
+                "id": 7,
+                "file_path": file_path,
+                "file_type": "txt",
+                "status": "failed",
+                "total_chunks": 0,
+                "file_size": 1,
+                "tags": "python, 重点",
+                "is_favorite": True,
+                "note": "保留说明",
+            }
+            database.status_updates = []
+            service = IngestionService(
+                parser=FakeParser({file_path: "recovered text"}),
+                text_processor=FakeTextProcessor({"recovered text": [
+                    {"chunk_index": 0, "content": "recovered", "token_count": 1},
+                ]}),
+                database=database,
+            )
+
+            result = service.reingest_document(7)
+
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["doc_id"], 7)
+            self.assertEqual(database.deleted_chunks, [7])
+            self.assertEqual(database.documents[7]["status"], "completed")
+            self.assertEqual(database.documents[7]["file_size"], Path(file_path).stat().st_size)
+            self.assertEqual(database.documents[7]["tags"], "python, 重点")
+            self.assertTrue(database.documents[7]["is_favorite"])
+            self.assertEqual(database.documents[7]["note"], "保留说明")
+
+    def test_reingest_rejects_completed_document_with_chunks(self):
+        database = FakeDatabase()
+        database.documents[3] = {
+            "id": 3,
+            "file_path": "C:/docs/ready.txt",
+            "file_type": "txt",
+            "status": "completed",
+            "total_chunks": 2,
+        }
+        service = IngestionService(FakeParser(), FakeTextProcessor(), database)
+
+        result = service.reingest_document(3)
+
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(database.deleted_chunks, [])
 
 
 if __name__ == "__main__":

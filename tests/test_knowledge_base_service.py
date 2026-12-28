@@ -128,6 +128,20 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
             ],
         )
 
+    def test_reingest_delegates_to_ingestion_service(self):
+        class RecordingIngestion:
+            def reingest_document(self, doc_id, on_progress=None):
+                self.call = (doc_id, on_progress)
+                return {"doc_id": doc_id, "status": "completed"}
+
+        ingestion = RecordingIngestion()
+        service = KnowledgeBaseService(self.database, ingestion_service=ingestion)
+
+        result = service.reingest_document(8)
+
+        self.assertEqual(result, {"doc_id": 8, "status": "completed"})
+        self.assertEqual(ingestion.call[0], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

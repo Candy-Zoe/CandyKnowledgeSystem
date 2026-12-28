@@ -4,8 +4,9 @@
 class KnowledgeBaseService:
     """Expose knowledge-base operations without leaking persistence details."""
 
-    def __init__(self, database):
+    def __init__(self, database, ingestion_service=None):
         self.database = database
+        self.ingestion_service = ingestion_service
 
     def create_knowledge_base(self, name, description=""):
         return self.database.create_knowledge_base(name, description)
@@ -36,6 +37,9 @@ class KnowledgeBaseService:
 
     def get_document_content(self, doc_id):
         return self.database.get_document_content(doc_id)
+
+    def find_duplicate_documents(self, doc_id):
+        return self.database.find_duplicate_documents(doc_id)
 
     def set_document_tags(self, doc_id, tags):
         return self.database.set_document_tags(doc_id, tags)
@@ -84,3 +88,8 @@ class KnowledgeBaseService:
 
     def delete_document(self, doc_id):
         return self.database.delete_document(doc_id)
+
+    def reingest_document(self, doc_id, on_progress=None):
+        if self.ingestion_service is None:
+            raise RuntimeError("当前服务未配置重解析能力")
+        return self.ingestion_service.reingest_document(doc_id, on_progress=on_progress)

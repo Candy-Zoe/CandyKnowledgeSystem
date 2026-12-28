@@ -3,18 +3,19 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QLineEdit, QComboBox,
     QMessageBox, QDialog, QPlainTextEdit, QInputDialog, QCheckBox
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
 from core.service_factory import create_knowledge_base_service
+from gui.workers.reingest_worker import ReingestWorker
 
 
 class DocumentDetailDialog(QDialog):
     """文档内容查看与元数据编辑对话框。"""
 
-    def __init__(self, doc, content, service=None, parent=None):
+    def __init__(self, doc, content, service=None, parent=None, duplicate_docs=None):
         super().__init__(parent)
         self.doc = doc
         self.service = service
@@ -30,6 +31,16 @@ class DocumentDetailDialog(QDialog):
         info = QLabel(f"文件: {doc['original_name']} | 类型: {doc['file_type']} | 状态: {doc['status']}")
         info.setStyleSheet("color: #4b5563; font-size: 13px;")
         layout.addWidget(info)
+        self.duplicate_label = QLabel()
+        duplicate_docs = duplicate_docs or []
+        if duplicate_docs:
+            names = "、".join(item.get("original_name", "未命名") for item in duplicate_docs[:3])
+            more = "" if len(duplicate_docs) <= 3 else f" 等 {len(duplicate_docs)} 个文档"
+            self.duplicate_label.setText(f"重复提示：发现相同路径和大小的文档：{names}{more}")
+            self.duplicate_label.setStyleSheet("color: #b45309; font-size: 12px;")
+        else:
+            self.duplicate_label.setText("")
+        layout.addWidget(self.duplicate_label)
 
         metadata_row = QHBoxLayout()
         metadata_row.addWidget(QLabel("标签:"))
@@ -77,6 +88,8 @@ class DocumentsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.service = None
+        self.reparse_thread = None
+        self.reparse_worker = None
         self.init_ui()
 
     def _get_service(self):
@@ -104,6 +117,15 @@ class DocumentsPage(QWidget):
         self.tag_filter.setPlaceholderText("按标签筛选")
         self.tag_filter.setMinimumWidth(120)
         self.tag_filter.textChanged.connect(self.filter_documents)
+        self.status_filter = QComboBox()
+        self.status_filter.setMinimumWidth(120)
+        self.status_filter.addItem("全部状态", None)
+        self.status_filter.addItem("处理中", "processing")
+        self.status_filter.addItem("已完成", "completed")
+        self.status_filter.addItem("失败", "failed")
+        self.status_filter.addItem("已取消", "cancelled")
+        self.status_filter.addItem("空分块", "empty")
+        self.status_filter.currentIndexChanged.connect(self.load_documents)
         self.favorite_only = QCheckBox("只看收藏")
         self.favorite_only.stateChanged.connect(self.filter_documents)
         refresh_btn = QPushButton("🔄 刷新")
@@ -111,6 +133,7 @@ class DocumentsPage(QWidget):
         filter_row.addWidget(self.search_input)
         filter_row.addWidget(self.kb_filter)
         filter_row.addWidget(self.tag_filter)
+        filter_row.addWidget(self.status_filter)
         filter_row.addWidget(self.favorite_only)
         filter_row.addWidget(refresh_btn)
         layout.addLayout(filter_row)
@@ -133,9 +156,12 @@ class DocumentsPage(QWidget):
         move_btn.clicked.connect(self.move_to_knowledge_base)
         delete_btn = QPushButton("🗑 删除选中")
         delete_btn.clicked.connect(self.delete_selected)
+        self.reparse_btn = QPushButton("重新解析")
+        self.reparse_btn.clicked.connect(self.reparse_selected)
         btn_row.addWidget(view_btn)
         btn_row.addWidget(copy_btn)
         btn_row.addWidget(move_btn)
+        btn_row.addWidget(self.reparse_btn)
         btn_row.addWidget(delete_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -178,6 +204,14 @@ class DocumentsPage(QWidget):
             ]
         if self.favorite_only.isChecked():
             docs = [doc for doc in docs if doc.get("is_favorite")]
+        status = self.status_filter.currentData()
+        if status == "empty":
+            docs = [
+                doc for doc in docs
+                if doc.get("status") == "completed" and int(doc.get("total_chunks") or 0) == 0
+            ]
+        elif status:
+            docs = [doc for doc in docs if doc.get("status") == status]
         return docs
 
     def populate_table(self, docs):
@@ -225,11 +259,73 @@ class DocumentsPage(QWidget):
         try:
             doc = self._get_service().get_document(doc_id)
             content = self._get_service().get_document_content(doc_id)
-            dialog = DocumentDetailDialog(doc, content, service=self._get_service(), parent=self)
+            duplicate_docs = self._get_service().find_duplicate_documents(doc_id)
+            dialog = DocumentDetailDialog(
+                doc,
+                content,
+                service=self._get_service(),
+                parent=self,
+                duplicate_docs=duplicate_docs,
+            )
             if dialog.exec():
                 self.load_documents()
         except Exception as e:
             QMessageBox.warning(self, "错误", str(e))
+
+    @staticmethod
+    def _is_reparseable(doc):
+        return bool(doc) and (
+            doc.get("status") in {"failed", "cancelled"}
+            or (doc.get("status") == "completed" and int(doc.get("total_chunks") or 0) == 0)
+        )
+
+    def reparse_selected(self):
+        doc_id = self._get_selected_doc_id()
+        if doc_id < 0:
+            QMessageBox.information(self, "提示", "请先选择一个文档")
+            return
+        try:
+            doc = self._get_service().get_document(doc_id)
+            if not self._is_reparseable(doc):
+                QMessageBox.information(self, "提示", "只有失败、取消或空分块文档可以重新解析")
+                return
+            self.reparse_btn.setEnabled(False)
+            self.reparse_worker = ReingestWorker(doc_id, service=self._get_service())
+            self.reparse_thread = QThread(self)
+            self.reparse_worker.moveToThread(self.reparse_thread)
+            self.reparse_thread.started.connect(self.reparse_worker.run)
+            self.reparse_worker.progress.connect(self.on_reparse_progress)
+            self.reparse_worker.finished.connect(self.on_reparse_finished)
+            self.reparse_worker.error.connect(self.on_reparse_error)
+            self.reparse_worker.finished.connect(self.reparse_thread.quit)
+            self.reparse_worker.error.connect(self.reparse_thread.quit)
+            self.reparse_thread.finished.connect(self.on_reparse_thread_finished)
+            self.reparse_thread.start()
+        except Exception as exc:
+            self.reparse_btn.setEnabled(True)
+            QMessageBox.warning(self, "重解析失败", str(exc))
+
+    def on_reparse_progress(self, percent, message):
+        self.reparse_btn.setToolTip(f"{message} ({percent}%)")
+
+    def on_reparse_finished(self, result):
+        self.load_documents()
+        if result.get("status") == "completed":
+            QMessageBox.information(self, "重解析完成", result.get("message", "文档已重新解析"))
+        else:
+            QMessageBox.warning(self, "重解析失败", result.get("message", "文档重新解析失败"))
+
+    def on_reparse_error(self, message):
+        QMessageBox.warning(self, "重解析失败", message)
+
+    def on_reparse_thread_finished(self):
+        self.reparse_btn.setEnabled(True)
+        if self.reparse_worker:
+            self.reparse_worker.deleteLater()
+        if self.reparse_thread:
+            self.reparse_thread.deleteLater()
+        self.reparse_worker = None
+        self.reparse_thread = None
 
     def _selected_doc_ids(self) -> list:
         rows = sorted(set(idx.row() for idx in self.table.selectedIndexes()))

@@ -187,7 +187,42 @@ class DatabaseManager:
             (str(file_path), file_size),
         ).fetchone()
         conn.close()
+
+    def update_document_file_info(self, doc_id, file_size, file_type=None):
+        conn = self.get_connection()
+        if file_type:
+            conn.execute(
+                "UPDATE documents SET file_size=?, file_type=?, updated_at=? WHERE id=?",
+                (file_size, file_type, datetime.now().isoformat(), doc_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE documents SET file_size=?, updated_at=? WHERE id=?",
+                (file_size, datetime.now().isoformat(), doc_id),
+            )
+        conn.commit()
+        conn.close()
         return dict(row) if row else None
+
+    def find_duplicate_documents(self, doc_id) -> list:
+        """Return other documents with the same source path and file size."""
+        conn = self.get_connection()
+        source = conn.execute(
+            "SELECT file_path, file_size FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
+        if not source:
+            conn.close()
+            return []
+        rows = conn.execute(
+            """SELECT * FROM documents
+               WHERE file_path=? AND file_size=? AND id<>?
+               ORDER BY created_at DESC, id DESC""",
+            (source["file_path"], source["file_size"], doc_id),
+        ).fetchall()
+        documents = [dict(row) for row in rows]
+        self._attach_document_metadata(conn, documents)
+        conn.close()
+        return documents
 
     def list_documents(self, status=None) -> list:
         conn = self.get_connection()
