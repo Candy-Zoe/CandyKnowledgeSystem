@@ -49,13 +49,13 @@ class ResultExportTests(unittest.TestCase):
         }
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "aggregated.csv"
-            ResultExportService.export([result], path, "csv")
-            content = path.read_text(encoding="utf-8-sig")
-
-        self.assertIn("命中分块", content)
-        self.assertIn("4", content)
-        self.assertIn("2, 8", content)
+            for file_format in ("md", "txt", "csv"):
+                path = Path(temp_dir) / f"aggregated.{file_format}"
+                ResultExportService.export([result], path, file_format)
+                content = path.read_text(encoding="utf-8-sig")
+                self.assertIn("命中分块", content)
+                self.assertIn("4", content)
+                self.assertIn("2, 8", content)
 
     def test_unknown_format_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:

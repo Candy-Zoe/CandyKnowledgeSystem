@@ -70,6 +70,7 @@ class ResultExportService:
         for index, row in enumerate(rows, 1):
             blocks.extend([
                 f"[{index}] {row['文件名']}（{row['类型']}，第 {row['页码']} 页，相关度 {row['相关度']}）",
+                f"命中分块：{row['命中分块']}",
                 f"命中词：{row['命中词']}",
                 f"摘要：{row['摘要']}",
                 f"原文路径：{row['原文路径']}",
