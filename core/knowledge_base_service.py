@@ -1,0 +1,67 @@
+"""Application-level use cases for knowledge-base and document management."""
+
+
+class KnowledgeBaseService:
+    """Expose knowledge-base operations without leaking persistence details."""
+
+    def __init__(self, database):
+        self.database = database
+
+    def create_knowledge_base(self, name, description=""):
+        return self.database.create_knowledge_base(name, description)
+
+    def list_knowledge_bases(self):
+        return self.database.list_knowledge_bases()
+
+    def get_knowledge_base_stats(self, kb_id):
+        return self.database.get_knowledge_base_stats(kb_id)
+
+    def delete_knowledge_base(self, kb_id):
+        return self.database.delete_knowledge_base(kb_id)
+
+    def list_documents(self, status=None):
+        return self.database.list_documents(status=status)
+
+    def list_documents_by_knowledge_base(self, kb_id):
+        return self.database.list_documents_by_knowledge_base(kb_id)
+
+    def list_file_types(self, kb_id=None):
+        return self.database.list_file_types(kb_id=kb_id)
+
+    def get_document(self, doc_id):
+        return self.database.get_document(doc_id)
+
+    def get_document_content(self, doc_id):
+        return self.database.get_document_content(doc_id)
+
+    def search_content(
+        self,
+        keywords,
+        kb_id=None,
+        match_mode="all",
+        limit=500,
+        file_types=None,
+        offset=0,
+        sort_by="relevance",
+    ):
+        return self.database.search_content(
+            keywords,
+            kb_id=kb_id,
+            match_mode=match_mode,
+            limit=limit,
+            file_types=file_types,
+            offset=offset,
+            sort_by=sort_by,
+        )
+
+    def get_chunk_context(self, chunk_id, radius=1):
+        return self.database.get_chunk_context(chunk_id, radius=radius)
+
+    def add_document_to_knowledge_base(self, doc_id, kb_id):
+        return self.database.add_document_to_knowledge_base(doc_id, kb_id)
+
+    def move_document_to_knowledge_base(self, doc_id, kb_id):
+        return self.database.move_document_to_knowledge_base(doc_id, kb_id)
+
+    def delete_document(self, doc_id):
+        return self.database.delete_document(doc_id)

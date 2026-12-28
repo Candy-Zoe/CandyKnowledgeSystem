@@ -11,7 +11,7 @@ from core.logger import log
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFont
 from gui.main_window import MainWindow
-from gui.styles import DARK_THEME
+from gui.styles import WHITE_THEME
 
 
 def main():
@@ -21,7 +21,7 @@ def main():
     
     try:
         app = QApplication(sys.argv)
-        app.setStyleSheet(DARK_THEME)
+        app.setStyleSheet(WHITE_THEME)
         app.setFont(QFont("Microsoft YaHei", 10))
         
         log.info("创建主窗口...")

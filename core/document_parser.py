@@ -202,17 +202,23 @@ class DocumentParser:
     VIDEO_EXTENSIONS = {"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "3gp"}
     SUBTITLE_EXTENSIONS = {"srt", "vtt", "ass", "ssa", "sub"}
 
-    def __init__(self, max_pages=0, page_sleep_ms=0):
+    def __init__(self, max_pages=0, page_sleep_ms=0, extract_pdf_tables=False):
         """
         Args:
             max_pages: PDF最大处理页数，0=不限制
             page_sleep_ms: 每页处理后休眠毫秒数（CPU 节流）
+            extract_pdf_tables: 是否启用逐页 PDF 表格提取（较慢）
         """
         self.max_pages = max_pages
         self.page_sleep_ms = page_sleep_ms
+        self.extract_pdf_tables = extract_pdf_tables
 
         # 初始化各格式解析器
-        self._pdf_parser = PDFParser(max_pages=max_pages, page_sleep_ms=page_sleep_ms)
+        self._pdf_parser = PDFParser(
+            max_pages=max_pages,
+            page_sleep_ms=page_sleep_ms,
+            extract_tables=extract_pdf_tables,
+        )
         self._docx_parser = DocxParser()
         self._pptx_parser = PptxParser()
         self._xlsx_parser = XlsxParser()
@@ -375,10 +381,10 @@ class DocumentParser:
             return {"level": "very_low", "reason": "解析结果为空"}
 
         text_len = len(text.strip())
-        meaningful_ratio = self._calc_meaningful_ratio(text)
 
         # 音视频文件元数据通常较短，属于正常
         if file_type in self.AUDIO_EXTENSIONS | self.VIDEO_EXTENSIONS:
+            meaningful_ratio = self._calc_meaningful_ratio(text)
             if text_len > 100 and meaningful_ratio > 0.3:
                 return {"level": "high", "reason": "元数据完整"}
             elif text_len > 20:
@@ -394,6 +400,7 @@ class DocumentParser:
                 return {"level": "medium", "reason": "代码文件较短"}
 
         # 文档类文件
+        meaningful_ratio = self._calc_meaningful_ratio(text)
         if text_len > 1000 and meaningful_ratio > 0.5:
             return {"level": "high", "reason": "文本内容丰富"}
         elif text_len > 200 and meaningful_ratio > 0.3:
@@ -422,6 +429,7 @@ class DocumentParser:
             use_ocr=True,
             max_pages=self.max_pages,
             page_sleep_ms=self.page_sleep_ms,
+            extract_tables=self.extract_pdf_tables,
         )
 
     def _parse_docx(self, file_path: str) -> str:

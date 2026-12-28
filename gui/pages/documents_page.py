@@ -8,7 +8,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
-from core.database import DatabaseManager
+from core.service_factory import create_knowledge_base_service
 
 
 class DocumentDetailDialog(QDialog):
@@ -19,14 +19,14 @@ class DocumentDetailDialog(QDialog):
         self.setWindowTitle(f"文档内容 - {doc['original_name']}")
         self.setMinimumSize(800, 600)
         self.setStyleSheet("""
-            QDialog { background-color: #1e1e2e; color: #cdd6f4; }
-            QPlainTextEdit { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a; }
-            QLabel { color: #cdd6f4; }
+            QDialog { background-color: #ffffff; color: #111827; }
+            QPlainTextEdit { background-color: #ffffff; color: #111827; border: 1px solid #d1d5db; }
+            QLabel { color: #111827; }
         """)
         layout = QVBoxLayout(self)
 
         info = QLabel(f"文件: {doc['original_name']} | 类型: {doc['file_type']} | 状态: {doc['status']}")
-        info.setStyleSheet("color: #a6adc8; font-size: 13px;")
+        info.setStyleSheet("color: #4b5563; font-size: 13px;")
         layout.addWidget(info)
 
         text_edit = QPlainTextEdit()
@@ -42,7 +42,13 @@ class DocumentDetailDialog(QDialog):
 class DocumentsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.service = None
         self.init_ui()
+
+    def _get_service(self):
+        if self.service is None:
+            self.service = create_knowledge_base_service()
+        return self.service
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -50,7 +56,7 @@ class DocumentsPage(QWidget):
         layout.setContentsMargins(24, 24, 24, 24)
 
         title = QLabel("文档管理")
-        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #cdd6f4;")
+        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #111827;")
         layout.addWidget(title)
 
         filter_row = QHBoxLayout()
@@ -101,17 +107,15 @@ class DocumentsPage(QWidget):
         self.kb_filter.clear()
         self.kb_filter.addItem("所有知识库", None)
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            for kb in db.list_knowledge_bases():
+            for kb in self._get_service().list_knowledge_bases():
                 self.kb_filter.addItem(kb["name"], kb["id"])
         except Exception:
             pass
 
     def load_documents(self):
         try:
-            db = DatabaseManager(str(config.DB_PATH))
             kb_id = self.kb_filter.currentData()
-            docs = db.list_documents_by_knowledge_base(kb_id) if kb_id else db.list_documents()
+            docs = self._get_service().list_documents_by_knowledge_base(kb_id) if kb_id else self._get_service().list_documents()
             self.populate_table(docs)
         except Exception as e:
             print(f"加载文档失败: {e}")
@@ -140,9 +144,8 @@ class DocumentsPage(QWidget):
     def filter_documents(self):
         keyword = self.search_input.text().lower()
         try:
-            db = DatabaseManager(str(config.DB_PATH))
             kb_id = self.kb_filter.currentData()
-            docs = db.list_documents_by_knowledge_base(kb_id) if kb_id else db.list_documents()
+            docs = self._get_service().list_documents_by_knowledge_base(kb_id) if kb_id else self._get_service().list_documents()
             if keyword:
                 docs = [d for d in docs if keyword in d["original_name"].lower()]
             self.populate_table(docs)
@@ -161,9 +164,8 @@ class DocumentsPage(QWidget):
             QMessageBox.information(self, "提示", "请先选择一个文档")
             return
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            doc = db.get_document(doc_id)
-            content = db.get_document_content(doc_id)
+            doc = self._get_service().get_document(doc_id)
+            content = self._get_service().get_document_content(doc_id)
             dialog = DocumentDetailDialog(doc, content, self)
             dialog.exec()
         except Exception as e:
@@ -179,8 +181,7 @@ class DocumentsPage(QWidget):
         return doc_ids
 
     def _choose_knowledge_base(self, title: str):
-        db = DatabaseManager(str(config.DB_PATH))
-        kbs = db.list_knowledge_bases()
+        kbs = self._get_service().list_knowledge_bases()
         if not kbs:
             QMessageBox.information(self, "提示", "请先创建知识库")
             return None
@@ -199,9 +200,8 @@ class DocumentsPage(QWidget):
         if not kb_id:
             return
         try:
-            db = DatabaseManager(str(config.DB_PATH))
             for doc_id in doc_ids:
-                db.add_document_to_knowledge_base(doc_id, kb_id)
+                self._get_service().add_document_to_knowledge_base(doc_id, kb_id)
             self.load_documents()
             QMessageBox.information(self, "完成", f"已复制关联 {len(doc_ids)} 个文档到目标知识库")
         except Exception as e:
@@ -216,9 +216,8 @@ class DocumentsPage(QWidget):
         if not kb_id:
             return
         try:
-            db = DatabaseManager(str(config.DB_PATH))
             for doc_id in doc_ids:
-                db.move_document_to_knowledge_base(doc_id, kb_id)
+                self._get_service().move_document_to_knowledge_base(doc_id, kb_id)
             self.load_documents()
             QMessageBox.information(self, "完成", f"已移动 {len(doc_ids)} 个文档到目标知识库")
         except Exception as e:
@@ -235,9 +234,8 @@ class DocumentsPage(QWidget):
         )
         if reply == QMessageBox.Yes:
             try:
-                db = DatabaseManager(str(config.DB_PATH))
                 for doc_id in doc_ids:
-                    db.delete_document(doc_id)
+                    self._get_service().delete_document(doc_id)
                 self.load_documents()
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))

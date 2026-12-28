@@ -1,0 +1,125 @@
+import unittest
+
+from core.knowledge_base_service import KnowledgeBaseService
+
+
+class RecordingDatabase:
+    def __init__(self):
+        self.calls = []
+
+    def create_knowledge_base(self, name, description=""):
+        self.calls.append(("create_knowledge_base", name, description))
+        return 11
+
+    def list_knowledge_bases(self):
+        self.calls.append(("list_knowledge_bases",))
+        return [{"id": 11, "name": "研发资料"}]
+
+    def delete_knowledge_base(self, kb_id):
+        self.calls.append(("delete_knowledge_base", kb_id))
+        return True
+
+    def list_documents(self, status=None):
+        self.calls.append(("list_documents", status))
+        return [{"id": 1}]
+
+    def list_documents_by_knowledge_base(self, kb_id):
+        self.calls.append(("list_documents_by_knowledge_base", kb_id))
+        return [{"id": 2}]
+
+    def list_file_types(self, kb_id=None):
+        self.calls.append(("list_file_types", kb_id))
+        return ["md", "pdf"]
+
+    def get_document(self, doc_id):
+        self.calls.append(("get_document", doc_id))
+        return {"id": doc_id}
+
+    def get_document_content(self, doc_id):
+        self.calls.append(("get_document_content", doc_id))
+        return "content"
+
+    def search_content(
+        self, keywords, kb_id=None, match_mode="all", limit=500,
+        file_types=None, offset=0, sort_by="relevance"
+    ):
+        self.calls.append(
+            ("search_content", keywords, kb_id, match_mode, limit, file_types, offset, sort_by)
+        )
+        return [{"id": 3}]
+
+    def get_chunk_context(self, chunk_id, radius=1):
+        self.calls.append(("get_chunk_context", chunk_id, radius))
+        return {"id": chunk_id}
+
+    def add_document_to_knowledge_base(self, doc_id, kb_id):
+        self.calls.append(("add_document_to_knowledge_base", doc_id, kb_id))
+        return True
+
+    def move_document_to_knowledge_base(self, doc_id, kb_id):
+        self.calls.append(("move_document_to_knowledge_base", doc_id, kb_id))
+        return True
+
+    def delete_document(self, doc_id):
+        self.calls.append(("delete_document", doc_id))
+        return True
+
+
+class KnowledgeBaseServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.database = RecordingDatabase()
+        self.service = KnowledgeBaseService(self.database)
+
+    def test_search_passes_keywords_scope_mode_and_limit(self):
+        result = self.service.search_content("python", kb_id=4, match_mode="any", limit=20)
+
+        self.assertEqual(result, [{"id": 3}])
+        self.assertEqual(
+            self.database.calls[-1],
+            ("search_content", "python", 4, "any", 20, None, 0, "relevance"),
+        )
+
+    def test_search_passes_file_type_filter(self):
+        self.service.search_content("python", file_types=["pdf", "md"])
+
+        self.assertEqual(
+            self.database.calls[-1],
+            ("search_content", "python", None, "all", 500, ["pdf", "md"], 0, "relevance"),
+        )
+
+    def test_search_passes_pagination_and_sorting(self):
+        self.service.search_content("python", limit=30, offset=60, sort_by="filename")
+
+        self.assertEqual(
+            self.database.calls[-1],
+            ("search_content", "python", None, "all", 30, None, 60, "filename"),
+        )
+
+    def test_knowledge_base_and_document_queries_delegate_to_database(self):
+        self.assertEqual(self.service.create_knowledge_base("研发资料", "说明"), 11)
+        self.assertEqual(self.service.list_knowledge_bases(), [{"id": 11, "name": "研发资料"}])
+        self.assertEqual(self.service.list_documents(status="completed"), [{"id": 1}])
+        self.assertEqual(self.service.list_documents_by_knowledge_base(11), [{"id": 2}])
+        self.assertEqual(self.service.list_file_types(11), ["md", "pdf"])
+        self.assertEqual(self.service.get_document(1), {"id": 1})
+        self.assertEqual(self.service.get_document_content(1), "content")
+        self.assertEqual(self.service.get_chunk_context(3, radius=2), {"id": 3})
+
+    def test_document_relationship_mutations_delegate_to_database(self):
+        self.assertTrue(self.service.add_document_to_knowledge_base(1, 2))
+        self.assertTrue(self.service.move_document_to_knowledge_base(1, 3))
+        self.assertTrue(self.service.delete_document(1))
+        self.assertTrue(self.service.delete_knowledge_base(3))
+        self.assertEqual(
+            self.database.calls[-4:],
+            [
+                ("add_document_to_knowledge_base", 1, 2),
+                ("move_document_to_knowledge_base", 1, 3),
+                ("delete_document", 1),
+                ("delete_knowledge_base", 3),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

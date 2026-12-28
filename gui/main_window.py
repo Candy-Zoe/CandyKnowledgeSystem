@@ -30,19 +30,19 @@ class MainWindow(QMainWindow):
 
         sidebar = QWidget()
         sidebar.setFixedWidth(200)
-        sidebar.setStyleSheet("background-color: #181825;")
+        sidebar.setStyleSheet("background-color: #f3f4f6;")
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(12, 16, 12, 16)
         sidebar_layout.setSpacing(4)
 
         logo = QLabel("CANDY")
-        logo.setStyleSheet("color: #89b4fa; font-size: 18px; font-weight: bold; padding: 8px;")
+        logo.setStyleSheet("color: #1d4ed8; font-size: 18px; font-weight: bold; padding: 8px;")
         logo.setAlignment(Qt.AlignCenter)
         sidebar_layout.addWidget(logo)
 
         sep = QLabel()
         sep.setFixedHeight(1)
-        sep.setStyleSheet("background-color: #313244;")
+        sep.setStyleSheet("background-color: #d1d5db;")
         sidebar_layout.addWidget(sep)
 
         nav_items = [
@@ -64,7 +64,7 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(sidebar)
 
         content = QWidget()
-        content.setStyleSheet("background-color: #1e1e2e;")
+        content.setStyleSheet("background-color: #ffffff;")
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
 

@@ -1,14 +1,14 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QFileDialog, QListWidget, QListWidgetItem, QComboBox,
-    QProgressBar, QMessageBox, QSlider, QGroupBox, QFormLayout, QSpinBox
+    QProgressBar, QMessageBox, QSlider, QGroupBox, QFormLayout, QSpinBox, QCheckBox
 )
 from PySide6.QtCore import Qt, QThread
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
-from core.database import DatabaseManager
+from core.service_factory import create_knowledge_base_service
 from gui.workers.upload_worker import UploadWorker
 
 
@@ -18,7 +18,14 @@ class UploadPage(QWidget):
         self.file_paths = []
         self.worker = None
         self.thread = None
+        self.service = None
+        self.failed_paths = []
         self.init_ui()
+
+    def _get_service(self):
+        if self.service is None:
+            self.service = create_knowledge_base_service()
+        return self.service
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -26,7 +33,7 @@ class UploadPage(QWidget):
         layout.setContentsMargins(24, 24, 24, 24)
 
         title = QLabel("文档上传")
-        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #cdd6f4;")
+        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #111827;")
         layout.addWidget(title)
 
         kb_row = QHBoxLayout()
@@ -41,11 +48,11 @@ class UploadPage(QWidget):
         cpu_group = QGroupBox("解析设置")
         cpu_group.setStyleSheet("""
             QGroupBox {
-                border: 1px solid #45475a;
+                border: 1px solid #d1d5db;
                 border-radius: 8px;
                 margin-top: 8px;
                 padding-top: 16px;
-                color: #cdd6f4;
+                color: #111827;
             }
             QGroupBox::title {
                 subcontrol-origin: margin;
@@ -61,10 +68,15 @@ class UploadPage(QWidget):
         self.sleep_spin = QSpinBox()
         self.sleep_spin.setRange(0, 1000)
         self.sleep_spin.setSingleStep(50)
-        self.sleep_spin.setValue(settings.get("page_sleep_ms", 100))
+        self.sleep_spin.setValue(settings.get("page_sleep_ms", 0))
         self.sleep_spin.setSuffix(" ms")
         self.sleep_spin.setToolTip("每页处理后暂停时间，值越大越不占 CPU")
         cpu_layout.addRow("页面休眠:", self.sleep_spin)
+
+        self.extract_tables_check = QCheckBox("提取 PDF 表格（较慢）")
+        self.extract_tables_check.setChecked(settings.get("extract_pdf_tables", False))
+        self.extract_tables_check.setToolTip("默认关闭以提升普通 PDF 导入速度，复杂表格文档可手动开启")
+        cpu_layout.addRow("PDF 表格:", self.extract_tables_check)
 
         # PDF 最大页数
         self.max_pages_spin = QSpinBox()
@@ -100,21 +112,29 @@ class UploadPage(QWidget):
         self.upload_btn = QPushButton("开始上传")
         self.upload_btn.clicked.connect(self.start_upload)
         self.upload_btn.setEnabled(False)
+        self.cancel_btn = QPushButton("取消剩余任务")
+        self.cancel_btn.clicked.connect(self.cancel_upload)
+        self.cancel_btn.setEnabled(False)
+        self.retry_btn = QPushButton("重试失败项")
+        self.retry_btn.clicked.connect(self.retry_failed)
+        self.retry_btn.setEnabled(False)
         btn_row.addWidget(self.select_btn)
         btn_row.addWidget(self.upload_btn)
+        btn_row.addWidget(self.cancel_btn)
+        btn_row.addWidget(self.retry_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
         self.file_list = QListWidget()
         self.file_list.setStyleSheet("""
             QListWidget {
-                background-color: #313244;
-                border: 1px solid #45475a;
+                background-color: #ffffff;
+                border: 1px solid #d1d5db;
                 border-radius: 8px;
                 padding: 8px;
             }
             QListWidget::item {
-                background-color: #1e1e2e;
+                background-color: #f9fafb;
                 border-radius: 6px;
                 padding: 8px;
                 margin: 2px;
@@ -127,8 +147,12 @@ class UploadPage(QWidget):
         layout.addWidget(self.progress_bar)
 
         self.status_label = QLabel("")
-        self.status_label.setStyleSheet("color: #a6adc8; font-size: 12px;")
+        self.status_label.setStyleSheet("color: #4b5563; font-size: 12px;")
         layout.addWidget(self.status_label)
+
+        self.result_summary = QLabel("本轮结果：未开始")
+        self.result_summary.setStyleSheet("color: #374151; font-size: 12px;")
+        layout.addWidget(self.result_summary)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -137,8 +161,7 @@ class UploadPage(QWidget):
     def load_knowledge_bases(self):
         self.kb_combo.clear()
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            kbs = db.list_knowledge_bases()
+            kbs = self._get_service().list_knowledge_bases()
             for kb in kbs:
                 self.kb_combo.addItem(kb["name"], kb["id"])
             if not kbs:
@@ -149,6 +172,7 @@ class UploadPage(QWidget):
     def _save_settings(self):
         settings = config.load_settings()
         settings["page_sleep_ms"] = self.sleep_spin.value()
+        settings["extract_pdf_tables"] = self.extract_tables_check.isChecked()
         settings["max_pdf_pages"] = self.max_pages_spin.value()
         settings["chunk_size"] = self.chunk_size_spin.value()
         settings["chunk_overlap"] = self.chunk_overlap_spin.value()
@@ -208,8 +232,10 @@ class UploadPage(QWidget):
 
         self.upload_btn.setEnabled(False)
         self.select_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.retry_btn.setEnabled(False)
         self.progress_bar.setVisible(True)
-        self.progress_bar.setMaximum(len(self.file_paths))
+        self.progress_bar.setMaximum(len(self.file_paths) * 100)
         self.progress_bar.setValue(0)
 
         kb_id = self.kb_combo.currentData()
@@ -222,36 +248,68 @@ class UploadPage(QWidget):
         self.worker.progress.connect(self.on_progress)
         self.worker.page_progress.connect(self.on_page_progress)
         self.worker.file_done.connect(self.on_file_done)
+        self.worker.results_ready.connect(self.on_results_ready)
         self.worker.all_done.connect(self.on_all_done)
         self.worker.error.connect(self.on_error)
         self.worker.all_done.connect(self.thread.quit)
 
         self.thread.start()
 
+    def cancel_upload(self):
+        if self.worker:
+            self.worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.status_label.setText("已请求取消，当前文件完成后将停止剩余任务")
+
     def on_progress(self, file_idx, percent):
-        self.progress_bar.setValue(file_idx)
+        self.progress_bar.setValue(file_idx * 100 + percent)
         self.status_label.setText(f"正在处理第 {file_idx + 1} 个文件... ({percent}%)")
 
     def on_page_progress(self, info):
         self.status_label.setText(info)
 
     def on_file_done(self, doc_id, status, message):
-        if status == "completed":
+        if status in ("completed", "skipped"):
             self.status_label.setText(f"文档处理完成: {message}")
         else:
             self.status_label.setText(f"处理失败: {message}")
 
+    def on_results_ready(self, results):
+        summary = UploadWorker.summarize_results(results)
+        self.failed_paths = [
+            item.get("file_path")
+            for item in results
+            if item.get("status") == "failed" and item.get("file_path")
+        ]
+        self.result_summary.setText(
+            "本轮结果：完成 {completed}，失败 {failed}，跳过 {skipped}，取消 {cancelled}".format(**summary)
+        )
+
     def on_all_done(self):
         self.upload_btn.setEnabled(True)
         self.select_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.retry_btn.setEnabled(bool(self.failed_paths))
         self.progress_bar.setVisible(False)
-        self.status_label.setText("所有文件上传完成")
+        self.status_label.setText("导入任务结束")
         self.file_paths = []
         self.file_list.clear()
+
+    def retry_failed(self):
+        if not self.failed_paths:
+            return
+        self.file_paths = list(self.failed_paths)
+        self.file_list.clear()
+        for file_path in self.file_paths:
+            self.file_list.addItem(QListWidgetItem(os.path.basename(file_path)))
+        self.upload_btn.setEnabled(True)
+        self.retry_btn.setEnabled(False)
+        self.start_upload()
 
     def on_error(self, msg):
         self.upload_btn.setEnabled(True)
         self.select_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
         self.progress_bar.setVisible(False)
         self.status_label.setText(f"错误: {msg}")
         QMessageBox.warning(self, "上传错误", msg)

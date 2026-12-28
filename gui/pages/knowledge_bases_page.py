@@ -7,13 +7,19 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
-from core.database import DatabaseManager
+from core.service_factory import create_knowledge_base_service
 
 
 class KnowledgeBasesPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.service = None
         self.init_ui()
+
+    def _get_service(self):
+        if self.service is None:
+            self.service = create_knowledge_base_service()
+        return self.service
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -21,7 +27,7 @@ class KnowledgeBasesPage(QWidget):
         layout.setContentsMargins(24, 24, 24, 24)
 
         title = QLabel("知识库管理")
-        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #cdd6f4;")
+        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #111827;")
         layout.addWidget(title)
 
         btn_row = QHBoxLayout()
@@ -38,15 +44,17 @@ class KnowledgeBasesPage(QWidget):
         layout.addLayout(btn_row)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["ID", "名称", "描述", "创建时间"])
+        self.table.setColumnCount(8)
+        self.table.setHorizontalHeaderLabels([
+            "ID", "名称", "描述", "文档数", "分块数", "容量", "处理状态", "创建时间"
+        ])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         layout.addWidget(self.table)
 
         self.doc_label = QLabel("关联文档:")
-        self.doc_label.setStyleSheet("font-weight: bold; margin-top: 16px;")
+        self.doc_label.setStyleSheet("font-weight: bold; margin-top: 16px; color: #111827;")
         layout.addWidget(self.doc_label)
 
         self.doc_table = QTableWidget()
@@ -65,14 +73,21 @@ class KnowledgeBasesPage(QWidget):
 
     def load_data(self):
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            kbs = db.list_knowledge_bases()
+            kbs = self._get_service().list_knowledge_bases()
             self.table.setRowCount(len(kbs))
             for row, kb in enumerate(kbs):
                 self.table.setItem(row, 0, QTableWidgetItem(str(kb["id"])))
                 self.table.setItem(row, 1, QTableWidgetItem(kb["name"]))
                 self.table.setItem(row, 2, QTableWidgetItem(kb.get("description", "")))
-                self.table.setItem(row, 3, QTableWidgetItem(kb.get("created_at", "")))
+                self.table.setItem(row, 3, QTableWidgetItem(str(kb.get("document_count", 0))))
+                self.table.setItem(row, 4, QTableWidgetItem(str(kb.get("chunk_count", 0))))
+                self.table.setItem(row, 5, QTableWidgetItem(self._format_size(kb.get("total_size", 0))))
+                status = (
+                    f"完成 {kb.get('completed_count', 0)} / "
+                    f"失败 {kb.get('failed_count', 0)}"
+                )
+                self.table.setItem(row, 6, QTableWidgetItem(status))
+                self.table.setItem(row, 7, QTableWidgetItem(kb.get("created_at", "")))
             self.table.resizeColumnsToContents()
         except Exception as e:
             print(f"加载知识库失败: {e}")
@@ -82,8 +97,7 @@ class KnowledgeBasesPage(QWidget):
             return
         kb_id = int(self.table.item(row, 0).text())
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            docs = db.list_documents_by_knowledge_base(kb_id)
+            docs = self._get_service().list_documents_by_knowledge_base(kb_id)
             self.doc_table.setRowCount(len(docs))
             for r, doc in enumerate(docs):
                 self.doc_table.setItem(r, 0, QTableWidgetItem(str(doc["id"])))
@@ -94,6 +108,17 @@ class KnowledgeBasesPage(QWidget):
         except Exception:
             pass
 
+    @staticmethod
+    def _format_size(size):
+        size = int(size or 0)
+        if size < 1024:
+            return f"{size} B"
+        if size < 1024 * 1024:
+            return f"{size / 1024:.1f} KB"
+        if size < 1024 * 1024 * 1024:
+            return f"{size / (1024 * 1024):.1f} MB"
+        return f"{size / (1024 * 1024 * 1024):.1f} GB"
+
     def add_knowledge_base(self):
         name, ok = QInputDialog.getText(self, "新建知识库", "知识库名称:")
         if ok and name:
@@ -101,8 +126,7 @@ class KnowledgeBasesPage(QWidget):
             if not ok2:
                 desc = ""
             try:
-                db = DatabaseManager(str(config.DB_PATH))
-                db.create_knowledge_base(name, desc)
+                self._get_service().create_knowledge_base(name, desc)
                 self.load_data()
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))
@@ -113,6 +137,9 @@ class KnowledgeBasesPage(QWidget):
             return
         kb_id = int(self.table.item(row, 0).text())
         name = self.table.item(row, 1).text()
+        if kb_id == 1:
+            QMessageBox.information(self, "提示", "默认知识库不能删除，请删除其中的文档或移动文档。")
+            return
         reply = QMessageBox.question(
             self, "确认删除",
             f"确定要删除知识库 '{name}' 吗？\n该知识库下的文档将被取消关联。",
@@ -120,8 +147,7 @@ class KnowledgeBasesPage(QWidget):
         )
         if reply == QMessageBox.Yes:
             try:
-                db = DatabaseManager(str(config.DB_PATH))
-                db.delete_knowledge_base(kb_id)
+                self._get_service().delete_knowledge_base(kb_id)
                 self.load_data()
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))

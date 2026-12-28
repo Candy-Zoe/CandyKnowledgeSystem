@@ -1,10 +1,10 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QLineEdit, QComboBox, QTableWidget, QTableWidgetItem,
-    QDialog, QTextEdit, QMessageBox
+    QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea
 )
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 import html
 import re
 import sys
@@ -12,7 +12,58 @@ import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
-from core.database import DatabaseManager
+from core.service_factory import create_knowledge_base_service
+
+
+class PdfPagePreviewDialog(QDialog):
+    """使用 PyMuPDF 渲染命中页，避免依赖外部阅读器的跳页参数。"""
+
+    def __init__(self, file_path: str, page_number: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"PDF 原文预览 - 第 {page_number} 页")
+        self.resize(900, 800)
+
+        layout = QVBoxLayout(self)
+        info = QLabel(f"{os.path.basename(file_path)}  |  第 {page_number} 页")
+        info.setStyleSheet("color: #4b5563; font-size: 13px;")
+        layout.addWidget(info)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        image_label = QLabel()
+        image_label.setAlignment(Qt.AlignCenter)
+        image_label.setStyleSheet("background-color: #f3f4f6;")
+        scroll.setWidget(image_label)
+        layout.addWidget(scroll, 1)
+
+        btn_row = QHBoxLayout()
+        open_file_btn = QPushButton("调用系统程序打开 PDF")
+        open_file_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(file_path)))
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.close)
+        btn_row.addStretch()
+        btn_row.addWidget(open_file_btn)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+        try:
+            import fitz
+
+            document = fitz.open(file_path)
+            page_index = max(0, min(page_number - 1, len(document) - 1))
+            page = document.load_page(page_index)
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+            image = QImage(
+                pixmap.samples,
+                pixmap.width,
+                pixmap.height,
+                pixmap.stride,
+                QImage.Format_RGB888,
+            ).copy()
+            image_label.setPixmap(QPixmap.fromImage(image))
+            document.close()
+        except Exception as exc:
+            image_label.setText(f"PDF 页面预览失败：{exc}")
 
 
 class SearchResultDialog(QDialog):
@@ -23,24 +74,24 @@ class SearchResultDialog(QDialog):
         self.setWindowTitle(f"原文预览 - {result.get('original_name', '')}")
         self.setMinimumSize(900, 650)
         self.setStyleSheet("""
-            QDialog { background-color: #1e1e2e; color: #cdd6f4; }
-            QLabel { color: #cdd6f4; }
+            QDialog { background-color: #ffffff; color: #111827; }
+            QLabel { color: #111827; }
             QTextEdit {
-                background-color: #313244;
-                color: #cdd6f4;
-                border: 1px solid #45475a;
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
                 border-radius: 6px;
                 padding: 8px;
                 font-size: 14px;
             }
             QPushButton {
-                background-color: #313244;
-                color: #cdd6f4;
-                border: 1px solid #45475a;
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
                 padding: 8px 18px;
                 border-radius: 4px;
             }
-            QPushButton:hover { background-color: #45475a; }
+            QPushButton:hover { background-color: #f3f4f6; }
         """)
 
         layout = QVBoxLayout(self)
@@ -48,13 +99,15 @@ class SearchResultDialog(QDialog):
             f"文件: {result.get('original_name', '')} | "
             f"类型: {result.get('file_type', '')} | "
             f"片段: {result.get('chunk_index', 0) + 1}/{result.get('total_chunks', 0)} | "
+            f"相关度: {result.get('relevance_score', 0):.1f} | "
+            f"命中: {self._match_summary()} | "
             f"页码: {self._page_text()}"
         )
-        info.setStyleSheet("color: #a6adc8; font-size: 13px;")
+        info.setStyleSheet("color: #4b5563; font-size: 13px;")
         layout.addWidget(info)
 
         path_label = QLabel(f"路径: {result.get('file_path', '')}")
-        path_label.setStyleSheet("color: #a6adc8; font-size: 12px;")
+        path_label.setStyleSheet("color: #6b7280; font-size: 12px;")
         path_label.setWordWrap(True)
         layout.addWidget(path_label)
 
@@ -73,6 +126,17 @@ class SearchResultDialog(QDialog):
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
 
+    def _match_summary(self):
+        sources = {
+            "content": "正文",
+            "filename": "文件名",
+        }
+        matched_terms = ", ".join(self.result.get("matched_terms", [])) or "无"
+        source_text = ", ".join(
+            sources.get(source, source) for source in self.result.get("match_sources", [])
+        ) or "正文"
+        return f"{matched_terms}（{source_text}）"
+
     def _page_text(self):
         page = self._infer_page_number(self.result)
         return str(page) if page else "未检测到"
@@ -84,9 +148,10 @@ class SearchResultDialog(QDialog):
             return
 
         page = self._infer_page_number(self.result)
-        if self.result.get("file_type") == "pdf" and page:
-            url = QUrl.fromLocalFile(file_path)
-            url.setFragment(f"page={page}")
+        if self.result.get("file_type", "").lower() == "pdf" and page:
+            dialog = PdfPagePreviewDialog(file_path, page, self)
+            dialog.exec()
+            return
         else:
             url = QUrl.fromLocalFile(file_path)
 
@@ -116,7 +181,7 @@ class SearchResultDialog(QDialog):
             escaped = re.sub(
                 pattern,
                 lambda m: (
-                    "<span style=\"color:#1e1e2e; background-color:#f9e2af; "
+                    "<span style=\"color:#111827; background-color:#fef3c7; "
                     "font-weight:700; padding:1px 3px;\">"
                     + m.group(0)
                     + "</span>"
@@ -128,6 +193,8 @@ class SearchResultDialog(QDialog):
 
     @staticmethod
     def _infer_page_number(result: dict):
+        if result.get("page_number"):
+            return int(result["page_number"])
         texts = [result.get("content", "")]
         texts.extend([c.get("content", "") for c in result.get("context", [])])
         for text in texts:
@@ -141,7 +208,16 @@ class SearchPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.results = []
+        self.service = None
+        self.search_offset = 0
+        self.search_page_size = 50
+        self.has_more_results = False
         self.init_ui()
+
+    def _get_service(self):
+        if self.service is None:
+            self.service = create_knowledge_base_service()
+        return self.service
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -149,7 +225,7 @@ class SearchPage(QWidget):
         layout.setContentsMargins(24, 24, 24, 24)
 
         title = QLabel("内容检索")
-        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #cdd6f4;")
+        title.setStyleSheet("font-size: 20px; font-weight: bold; color: #111827;")
         layout.addWidget(title)
 
         search_row = QHBoxLayout()
@@ -164,37 +240,78 @@ class SearchPage(QWidget):
         self.kb_combo = QComboBox()
         self.kb_combo.setMinimumWidth(160)
 
+        self.file_type_combo = QComboBox()
+        self.file_type_combo.setMinimumWidth(120)
+        self.file_type_combo.addItem("所有类型", None)
+
+        self.sort_combo = QComboBox()
+        self.sort_combo.setMinimumWidth(120)
+        self.sort_combo.addItem("相关度优先", "relevance")
+        self.sort_combo.addItem("文件名优先", "filename")
+        self.sort_combo.setToolTip("排序方式会在下一次搜索时生效")
+
         search_btn = QPushButton("搜索")
         search_btn.clicked.connect(self.search)
 
         search_row.addWidget(self.keyword_input, 1)
         search_row.addWidget(self.mode_combo)
         search_row.addWidget(self.kb_combo)
+        search_row.addWidget(self.file_type_combo)
+        search_row.addWidget(self.sort_combo)
         search_row.addWidget(search_btn)
         layout.addLayout(search_row)
 
         self.status_label = QLabel("输入关键词后搜索，双击结果查看原文上下文。")
-        self.status_label.setStyleSheet("color: #a6adc8; font-size: 12px;")
+        self.status_label.setStyleSheet("color: #4b5563; font-size: 12px;")
         layout.addWidget(self.status_label)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(6)
-        self.table.setHorizontalHeaderLabels(["文件", "类型", "片段", "命中词", "摘要", "路径"])
+        self.table.setColumnCount(9)
+        self.table.setHorizontalHeaderLabels([
+            "文件", "类型", "相关度", "页码", "片段", "命中来源", "命中词", "摘要", "路径"
+        ])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(True)
+        self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.doubleClicked.connect(self.open_selected)
-        layout.addWidget(self.table, 1)
+        self.preview_text = QTextEdit()
+        self.preview_text.setReadOnly(True)
+        self.preview_text.setPlaceholderText("选中搜索结果后，这里会直接显示命中片段和前后上下文。")
+        self.preview_text.setMinimumHeight(180)
+        self.preview_text.setStyleSheet("""
+            QTextEdit {
+                background-color: #ffffff;
+                color: #111827;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                padding: 8px;
+                font-size: 13px;
+            }
+        """)
+        self.table.itemSelectionChanged.connect(self.preview_selected)
+        result_splitter = QSplitter(Qt.Vertical)
+        result_splitter.addWidget(self.table)
+        result_splitter.addWidget(self.preview_text)
+        result_splitter.setStretchFactor(0, 3)
+        result_splitter.setStretchFactor(1, 2)
+        layout.addWidget(result_splitter, 1)
 
         btn_row = QHBoxLayout()
         open_btn = QPushButton("预览原文")
         open_btn.clicked.connect(self.open_selected)
         open_file_btn = QPushButton("打开原文")
         open_file_btn.clicked.connect(self.open_original_file)
+        self.load_more_btn = QPushButton("加载更多")
+        self.load_more_btn.clicked.connect(self.load_more_results)
+        self.load_more_btn.setEnabled(False)
         refresh_btn = QPushButton("刷新知识库")
         refresh_btn.clicked.connect(self.load_knowledge_bases)
         btn_row.addWidget(open_btn)
         btn_row.addWidget(open_file_btn)
+        btn_row.addWidget(self.load_more_btn)
         btn_row.addWidget(refresh_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -208,8 +325,8 @@ class SearchPage(QWidget):
         self.kb_combo.clear()
         self.kb_combo.addItem("所有知识库", None)
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            for kb in db.list_knowledge_bases():
+            service = self._get_service()
+            for kb in service.list_knowledge_bases():
                 self.kb_combo.addItem(kb["name"], kb["id"])
         except Exception:
             pass
@@ -217,6 +334,21 @@ class SearchPage(QWidget):
             idx = self.kb_combo.findData(current)
             if idx >= 0:
                 self.kb_combo.setCurrentIndex(idx)
+        self.load_file_types()
+
+    def load_file_types(self):
+        current = self.file_type_combo.currentData()
+        self.file_type_combo.clear()
+        self.file_type_combo.addItem("所有类型", None)
+        try:
+            for file_type in self._get_service().list_file_types(self.kb_combo.currentData()):
+                self.file_type_combo.addItem(file_type.upper(), file_type)
+        except Exception:
+            pass
+        if current:
+            idx = self.file_type_combo.findData(current)
+            if idx >= 0:
+                self.file_type_combo.setCurrentIndex(idx)
 
     def search(self):
         keywords = self.keyword_input.text().strip()
@@ -224,30 +356,112 @@ class SearchPage(QWidget):
             QMessageBox.information(self, "提示", "请输入关键词")
             return
 
+        self.search_offset = 0
+        self.results = []
+        self.has_more_results = False
+        self._fetch_results(reset=True)
+
+    def load_more_results(self):
+        if self.has_more_results:
+            self._fetch_results(reset=False)
+
+    def _fetch_results(self, reset=False):
+        keywords = self.keyword_input.text().strip()
+
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            self.results = db.search_content(
+            fetched = self._get_service().search_content(
                 keywords,
                 kb_id=self.kb_combo.currentData(),
                 match_mode=self.mode_combo.currentData(),
+                file_types=([self.file_type_combo.currentData()]
+                            if self.file_type_combo.currentData() else None),
+                limit=self.search_page_size + 1,
+                offset=self.search_offset,
+                sort_by=self.sort_combo.currentData() or "relevance",
             )
+            self.has_more_results = len(fetched) > self.search_page_size
+            page_results = fetched[:self.search_page_size]
+            if reset:
+                self.results = page_results
+            else:
+                self.results.extend(page_results)
+            self.search_offset += len(page_results)
+            self.load_more_btn.setEnabled(self.has_more_results)
             self.populate_table()
-            self.status_label.setText(f"找到 {len(self.results)} 条相关内容")
+            file_count = len({item.get("document_id") for item in self.results})
+            if self.results:
+                sort_text = "文件名" if self.sort_combo.currentData() == "filename" else "相关度"
+                suffix = "，点击“加载更多”继续" if self.has_more_results else ""
+                self.status_label.setText(
+                    f"已加载 {len(self.results)} 条结果，涉及 {file_count} 个文件，按{sort_text}排序{suffix}"
+                )
+            else:
+                self.status_label.setText(
+                    "没有找到结果。可以尝试缩短关键词、切换为“任一关键词”或取消文件类型筛选。"
+                )
         except Exception as e:
+            self.has_more_results = False
+            self.load_more_btn.setEnabled(False)
             QMessageBox.warning(self, "搜索失败", str(e))
 
     def populate_table(self):
+        self.table.setUpdatesEnabled(False)
         self.table.setRowCount(len(self.results))
         for row, item in enumerate(self.results):
-            self.table.setItem(row, 0, QTableWidgetItem(item.get("original_name", "")))
-            self.table.setItem(row, 1, QTableWidgetItem(item.get("file_type", "")))
+            file_item = QTableWidgetItem(item.get("original_name", ""))
+            file_item.setToolTip(item.get("file_path", ""))
+            self.table.setItem(row, 0, file_item)
+            self.table.setItem(row, 1, QTableWidgetItem(str(item.get("file_type", "")).upper()))
+            score_item = QTableWidgetItem(f"{item.get('relevance_score', 0):.1f}")
+            score_item.setTextAlignment(Qt.AlignCenter)
+            score_item.setToolTip("相关度越高，结果越靠前")
+            self.table.setItem(row, 2, score_item)
+            page_number = item.get("page_number")
+            self.table.setItem(row, 3, QTableWidgetItem(str(page_number) if page_number else "-"))
             chunk_text = f"{item.get('chunk_index', 0) + 1}/{item.get('total_chunks', 0)}"
-            self.table.setItem(row, 2, QTableWidgetItem(chunk_text))
-            self.table.setItem(row, 3, QTableWidgetItem(", ".join(item.get("matched_terms", []))))
-            self.table.setItem(row, 4, QTableWidgetItem(item.get("snippet", "")))
-            self.table.setItem(row, 5, QTableWidgetItem(item.get("file_path", "")))
-        self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(4, 520)
+            self.table.setItem(row, 4, QTableWidgetItem(chunk_text))
+            source_names = {"content": "正文", "filename": "文件名"}
+            source_text = ", ".join(
+                source_names.get(source, source)
+                for source in item.get("match_sources", [])
+            )
+            self.table.setItem(row, 5, QTableWidgetItem(source_text))
+            self.table.setItem(row, 6, QTableWidgetItem(", ".join(item.get("matched_terms", []))))
+            snippet_item = QTableWidgetItem(item.get("snippet", ""))
+            snippet_item.setToolTip(item.get("content", ""))
+            self.table.setItem(row, 7, snippet_item)
+            path_item = QTableWidgetItem(item.get("file_path", ""))
+            path_item.setToolTip(item.get("file_path", ""))
+            self.table.setItem(row, 8, path_item)
+        self.table.setColumnWidth(0, 190)
+        self.table.setColumnWidth(1, 70)
+        self.table.setColumnWidth(2, 70)
+        self.table.setColumnWidth(3, 55)
+        self.table.setColumnWidth(4, 70)
+        self.table.setColumnWidth(5, 90)
+        self.table.setColumnWidth(6, 150)
+        self.table.setColumnWidth(7, 520)
+        self.table.setColumnWidth(8, 260)
+        self.table.setUpdatesEnabled(True)
+
+    def preview_selected(self):
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.results):
+            self.preview_text.clear()
+            return
+        try:
+            selected = self.results[row]
+            detail = self._get_service().get_chunk_context(selected["id"], radius=1)
+            detail.update({
+                key: selected[key]
+                for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
+                if key in selected
+            })
+            self.preview_text.setHtml(
+                SearchResultDialog._format_context_html(detail, self._current_terms())
+            )
+        except Exception as exc:
+            self.preview_text.setPlainText(f"预览失败：{exc}")
 
     def open_selected(self):
         row = self.table.currentRow()
@@ -255,8 +469,13 @@ class SearchPage(QWidget):
             QMessageBox.information(self, "提示", "请先选择一条结果")
             return
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            detail = db.get_chunk_context(self.results[row]["id"], radius=2)
+            selected = self.results[row]
+            detail = self._get_service().get_chunk_context(selected["id"], radius=2)
+            detail.update({
+                key: selected[key]
+                for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
+                if key in selected
+            })
             dialog = SearchResultDialog(detail, keywords=self._current_terms(), parent=self)
             dialog.exec()
         except Exception as e:
@@ -268,8 +487,13 @@ class SearchPage(QWidget):
             QMessageBox.information(self, "提示", "请先选择一条结果")
             return
         try:
-            db = DatabaseManager(str(config.DB_PATH))
-            detail = db.get_chunk_context(self.results[row]["id"], radius=2)
+            selected = self.results[row]
+            detail = self._get_service().get_chunk_context(selected["id"], radius=2)
+            detail.update({
+                key: selected[key]
+                for key in ("matched_terms", "match_sources", "relevance_score", "snippet", "page_number")
+                if key in selected
+            })
             dialog = SearchResultDialog(detail, keywords=self._current_terms(), parent=self)
             dialog.open_original()
         except Exception as e:

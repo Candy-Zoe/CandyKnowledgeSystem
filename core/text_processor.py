@@ -33,6 +33,9 @@ class TextProcessor:
 
     def _chunk_fixed(self, text: str) -> list:
         tokens = self.tokenizer.encode(text)
+        return self._chunk_fixed_tokens(tokens)
+
+    def _chunk_fixed_tokens(self, tokens: list) -> list:
         chunks = []
         start = 0
         while start < len(tokens):
@@ -112,7 +115,7 @@ class TextProcessor:
                     })
                     current_section = ""
                     current_count = 0
-                sub_chunks = self._chunk_fixed(section)
+                sub_chunks = self._chunk_fixed_tokens(section_tokens)
                 chunks.extend(sub_chunks)
             else:
                 current_section = (current_section + "\n\n" + section).strip() if current_section else section

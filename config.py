@@ -20,8 +20,9 @@ DEFAULT_SETTINGS = {
     "chunk_strategy": "semantic",
     "chunk_size": 512,
     "chunk_overlap": 64,
-    "page_sleep_ms": 100,
+    "page_sleep_ms": 0,
     "max_pdf_pages": 500,
+    "extract_pdf_tables": False,
     "max_file_size_mb": 200,
 }
 

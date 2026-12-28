@@ -630,12 +630,13 @@ class PDFParser:
     """
 
     def __init__(self, use_ocr=True, ocr_threshold=50, ocr_lang=None,
-                 max_pages=0, page_sleep_ms=0):
+                 max_pages=0, page_sleep_ms=0, extract_tables=False):
         self.use_ocr = use_ocr
         self.ocr_threshold = ocr_threshold
         self.ocr_lang = ocr_lang or ["ch_sim", "en"]
         self.max_pages = max_pages
         self.page_sleep_ms = page_sleep_ms
+        self.extract_tables = extract_tables
         self._ocr_reader = None
 
     def parse(self, file_path: str) -> PDFResult:
@@ -742,17 +743,18 @@ class PDFParser:
             except Exception as e:
                 logger.warning(f"第{i+1}页文本提取失败: {e}")
 
-            try:
-                tables = page.find_tables()
-                if tables and tables.tables:
-                    for table in tables.tables:
-                        table_data = table.extract()
-                        if table_data:
-                            table_text = self._format_table(table_data)
-                            if table_text:
-                                page_result.tables.append(table_text)
-            except Exception as e:
-                logger.warning(f"第{i+1}页表格提取失败: {e}")
+            if self.extract_tables:
+                try:
+                    tables = page.find_tables()
+                    if tables and tables.tables:
+                        for table in tables.tables:
+                            table_data = table.extract()
+                            if table_data:
+                                table_text = self._format_table(table_data)
+                                if table_text:
+                                    page_result.tables.append(table_text)
+                except Exception as e:
+                    logger.warning(f"第{i+1}页表格提取失败: {e}")
 
             try:
                 images = page.get_images(full=True)
@@ -802,16 +804,17 @@ class PDFParser:
                     except Exception:
                         pass
 
-                try:
-                    tables = page.extract_tables()
-                    if tables:
-                        for table in tables:
-                            if table:
-                                table_text = self._format_table(table)
-                                if table_text and table_text not in page_result.tables:
-                                    page_result.tables.append(table_text)
-                except Exception:
-                    pass
+                if self.extract_tables:
+                    try:
+                        tables = page.extract_tables()
+                        if tables:
+                            for table in tables:
+                                if table:
+                                    table_text = self._format_table(table)
+                                    if table_text and table_text not in page_result.tables:
+                                        page_result.tables.append(table_text)
+                    except Exception:
+                        pass
 
         self._merge_text(result)
         return result
@@ -1033,16 +1036,28 @@ class PDFValidator:
         return result
 
 
-def parse_pdf(file_path: str, use_ocr=True, max_pages=0, page_sleep_ms=0) -> str:
-    parser = PDFParser(use_ocr=use_ocr, max_pages=max_pages, page_sleep_ms=page_sleep_ms)
+def parse_pdf(file_path: str, use_ocr=True, max_pages=0, page_sleep_ms=0,
+              extract_tables=False) -> str:
+    parser = PDFParser(
+        use_ocr=use_ocr,
+        max_pages=max_pages,
+        page_sleep_ms=page_sleep_ms,
+        extract_tables=extract_tables,
+    )
     result = parser.parse(file_path)
     if result.errors and result.is_empty:
         raise RuntimeError(f"PDF解析失败: {'; '.join(result.errors)}")
     return result.full_text
 
 
-def parse_pdf_with_info(file_path: str, use_ocr=True, max_pages=0, page_sleep_ms=0) -> tuple:
-    parser = PDFParser(use_ocr=use_ocr, max_pages=max_pages, page_sleep_ms=page_sleep_ms)
+def parse_pdf_with_info(file_path: str, use_ocr=True, max_pages=0, page_sleep_ms=0,
+                        extract_tables=False) -> tuple:
+    parser = PDFParser(
+        use_ocr=use_ocr,
+        max_pages=max_pages,
+        page_sleep_ms=page_sleep_ms,
+        extract_tables=extract_tables,
+    )
     result = parser.parse(file_path)
     return result.full_text, result
 
