@@ -23,11 +23,30 @@ class KnowledgeBaseService:
     def delete_knowledge_base(self, kb_id):
         return self.database.delete_knowledge_base(kb_id)
 
-    def list_documents(self, status=None):
-        return self.database.list_documents(status=status)
+    def list_documents(
+        self,
+        status=None,
+        kb_id=None,
+        keyword=None,
+        tag=None,
+        file_type=None,
+        favorite_only=False,
+        limit=None,
+        offset=0,
+    ):
+        return self.database.list_documents(
+            status=status,
+            kb_id=kb_id,
+            keyword=keyword,
+            tag=tag,
+            file_type=file_type,
+            favorite_only=favorite_only,
+            limit=limit,
+            offset=offset,
+        )
 
-    def list_documents_by_knowledge_base(self, kb_id):
-        return self.database.list_documents_by_knowledge_base(kb_id)
+    def list_documents_by_knowledge_base(self, kb_id, **filters):
+        return self.database.list_documents_by_knowledge_base(kb_id, **filters)
 
     def list_file_types(self, kb_id=None):
         return self.database.list_file_types(kb_id=kb_id)
@@ -99,6 +118,32 @@ class KnowledgeBaseService:
             sort_by=sort_by,
             tag=tag,
             favorite_only=favorite_only,
+        )
+
+    def search_documents_with_meta(
+        self,
+        keywords,
+        kb_id=None,
+        match_mode="all",
+        limit=500,
+        file_types=None,
+        offset=0,
+        sort_by="relevance",
+        tag=None,
+        favorite_only=False,
+        max_scan_documents=50000,
+    ):
+        return self.database.search_documents_with_meta(
+            keywords,
+            kb_id=kb_id,
+            match_mode=match_mode,
+            limit=limit,
+            file_types=file_types,
+            offset=offset,
+            sort_by=sort_by,
+            tag=tag,
+            favorite_only=favorite_only,
+            max_scan_documents=max_scan_documents,
         )
 
     def get_chunk_context(self, chunk_id, radius=1):
