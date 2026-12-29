@@ -19,6 +19,10 @@ class RecordingDatabase:
         self.calls.append(("delete_knowledge_base", kb_id))
         return True
 
+    def update_knowledge_base(self, kb_id, name, description=""):
+        self.calls.append(("update_knowledge_base", kb_id, name, description))
+        return {"id": kb_id, "name": name, "description": description}
+
     def list_documents(
         self, status=None, kb_id=None, keyword=None, tag=None,
         file_type=None, favorite_only=False, limit=None, offset=0,
@@ -212,6 +216,12 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
         self.assertEqual(self.service.get_document(1), {"id": 1})
         self.assertEqual(self.service.get_document_content(1), "content")
         self.assertEqual(self.service.get_chunk_context(3, radius=2), {"id": 3})
+
+    def test_knowledge_base_update_delegates_to_database(self):
+        result = self.service.update_knowledge_base(11, "新名称", "新说明")
+
+        self.assertEqual(result, {"id": 11, "name": "新名称", "description": "新说明"})
+        self.assertEqual(self.database.calls[-1], ("update_knowledge_base", 11, "新名称", "新说明"))
 
     def test_document_relationship_mutations_delegate_to_database(self):
         self.assertTrue(self.service.add_document_to_knowledge_base(1, 2))

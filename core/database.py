@@ -1557,13 +1557,37 @@ class DatabaseManager:
         return "\n\n".join([c["content"] for c in chunks])
 
     def create_knowledge_base(self, name, description="") -> int:
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValueError("知识库名称不能为空")
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO knowledge_bases (name, description) VALUES (?, ?)", (name, description))
+        cursor.execute(
+            "INSERT INTO knowledge_bases (name, description) VALUES (?, ?)",
+            (normalized_name, str(description or "").strip()),
+        )
         kb_id = cursor.lastrowid
         conn.commit()
         conn.close()
         return kb_id
+
+    def update_knowledge_base(self, kb_id, name, description="") -> dict | None:
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValueError("知识库名称不能为空")
+        normalized_description = str(description or "").strip()
+        conn = self.get_connection()
+        cursor = conn.execute(
+            "UPDATE knowledge_bases SET name=?, description=? WHERE id=?",
+            (normalized_name, normalized_description, kb_id),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            conn.close()
+            return None
+        row = conn.execute("SELECT * FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+        conn.close()
+        return dict(row) if row else None
 
     def list_knowledge_bases(self) -> list:
         conn = self.get_connection()

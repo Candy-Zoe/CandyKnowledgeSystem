@@ -7,6 +7,38 @@ from core.knowledge_base_service import KnowledgeBaseService
 
 
 class KnowledgeBaseUpgradeTests(unittest.TestCase):
+    def test_update_knowledge_base_trims_name_and_persists_description(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = DatabaseManager(str(Path(temp_dir) / "knowledge.db"))
+            kb_id = database.create_knowledge_base("旧名称", "旧说明")
+
+            updated = database.update_knowledge_base(kb_id, " 新名称 ", "新说明")
+
+            self.assertEqual(updated["name"], "新名称")
+            self.assertEqual(updated["description"], "新说明")
+            stored = next(item for item in database.list_knowledge_bases() if item["id"] == kb_id)
+            self.assertEqual(stored["name"], "新名称")
+            self.assertEqual(stored["description"], "新说明")
+
+    def test_update_knowledge_base_rejects_blank_name(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = DatabaseManager(str(Path(temp_dir) / "knowledge.db"))
+            kb_id = database.create_knowledge_base("有效名称")
+
+            with self.assertRaises(ValueError):
+                database.update_knowledge_base(kb_id, "   ", "说明")
+
+    def test_editing_default_knowledge_base_keeps_document_association(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = DatabaseManager(str(Path(temp_dir) / "knowledge.db"))
+            doc_id = database.create_document("a.md", "a.md", "md", 10, "/tmp/a.md")
+
+            database.update_knowledge_base(1, "我的默认库", "默认说明")
+
+            stats = database.get_knowledge_base_stats(1)
+            self.assertEqual(stats["document_count"], 1)
+            self.assertEqual(database.get_document(doc_id)["kb_id"], 1)
+
     def test_knowledge_base_stats_include_documents_chunks_size_and_status(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database = DatabaseManager(str(Path(temp_dir) / "knowledge.db"))

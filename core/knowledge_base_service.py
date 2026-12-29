@@ -11,6 +11,9 @@ class KnowledgeBaseService:
     def create_knowledge_base(self, name, description=""):
         return self.database.create_knowledge_base(name, description)
 
+    def update_knowledge_base(self, kb_id, name, description=""):
+        return self.database.update_knowledge_base(kb_id, name, description)
+
     def list_knowledge_bases(self):
         return self.database.list_knowledge_bases()
 
