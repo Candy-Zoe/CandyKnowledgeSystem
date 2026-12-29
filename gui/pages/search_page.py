@@ -2,7 +2,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QLineEdit, QComboBox, QTableWidget, QTableWidgetItem, QCheckBox,
     QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea, QFileDialog,
-    QInputDialog
+    QInputDialog, QAbstractItemView, QApplication
 )
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
@@ -215,11 +215,14 @@ class SearchResultDialog(QDialog):
         layout.addWidget(text, 1)
 
         btn_row = QHBoxLayout()
+        self.copy_citation_btn = QPushButton("复制引用")
+        self.copy_citation_btn.clicked.connect(self.copy_citation)
         open_btn = QPushButton("打开原文")
         open_btn.clicked.connect(self.open_original)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
         btn_row.addStretch()
+        btn_row.addWidget(self.copy_citation_btn)
         btn_row.addWidget(open_btn)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
@@ -238,6 +241,27 @@ class SearchResultDialog(QDialog):
     def _page_text(self):
         page = self._infer_page_number(self.result)
         return str(page) if page else "未检测到"
+
+    @staticmethod
+    def _citation_text(result: dict) -> str:
+        page = SearchResultDialog._infer_page_number(result)
+        if page:
+            location = f"第 {page} 页"
+        elif result.get("chunk_index") is not None:
+            location = f"分块 {int(result.get('chunk_index', 0)) + 1}"
+        else:
+            location = "未标注位置"
+        content = result.get("snippet") or result.get("content") or ""
+        return (
+            f"文件：{result.get('original_name', '')}\n"
+            f"位置：{location}\n"
+            f"原文路径：{result.get('file_path', '')}\n"
+            f"内容：{content}"
+        )
+
+    def copy_citation(self):
+        QApplication.clipboard().setText(self._citation_text(self.result))
+        self.copy_citation_btn.setToolTip("引用已复制到剪贴板")
 
     def open_original(self):
         file_path = self.result.get("file_path", "")
@@ -351,11 +375,14 @@ class DocumentSearchResultDialog(QDialog):
         layout.addWidget(self.preview_text, 1)
 
         btn_row = QHBoxLayout()
+        self.copy_citation_btn = QPushButton("复制引用")
+        self.copy_citation_btn.clicked.connect(self.copy_citation)
         open_btn = QPushButton("打开原文")
         open_btn.clicked.connect(self.open_original)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
         btn_row.addStretch()
+        btn_row.addWidget(self.copy_citation_btn)
         btn_row.addWidget(open_btn)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
@@ -406,6 +433,10 @@ class DocumentSearchResultDialog(QDialog):
         detail = self.current_detail or self.result
         dialog = SearchResultDialog(detail, keywords=self.keywords, parent=self)
         dialog.open_original()
+
+    def copy_citation(self):
+        detail = self.current_detail or self.result
+        QApplication.clipboard().setText(SearchResultDialog._citation_text(detail))
 
 
 class SearchPage(QWidget):
@@ -521,6 +552,7 @@ class SearchPage(QWidget):
         ])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(True)
@@ -541,6 +573,7 @@ class SearchPage(QWidget):
             }
         """)
         self.table.itemSelectionChanged.connect(self.preview_selected)
+        self.table.itemSelectionChanged.connect(self._update_selection_actions)
         result_splitter = QSplitter(Qt.Vertical)
         result_splitter.addWidget(self.table)
         result_splitter.addWidget(self.preview_text)
@@ -559,12 +592,24 @@ class SearchPage(QWidget):
         self.export_btn = QPushButton("导出结果")
         self.export_btn.clicked.connect(self.export_results)
         self.export_btn.setEnabled(False)
+        self.favorite_selected_btn = QPushButton("收藏选中")
+        self.favorite_selected_btn.clicked.connect(lambda: self.set_selected_favorite(True))
+        self.favorite_selected_btn.setEnabled(False)
+        self.unfavorite_selected_btn = QPushButton("取消收藏")
+        self.unfavorite_selected_btn.clicked.connect(lambda: self.set_selected_favorite(False))
+        self.unfavorite_selected_btn.setEnabled(False)
+        self.export_selected_btn = QPushButton("导出选中")
+        self.export_selected_btn.clicked.connect(self.export_selected_results)
+        self.export_selected_btn.setEnabled(False)
         refresh_btn = QPushButton("刷新知识库")
         refresh_btn.clicked.connect(self.load_knowledge_bases)
         btn_row.addWidget(open_btn)
         btn_row.addWidget(open_file_btn)
         btn_row.addWidget(self.load_more_btn)
         btn_row.addWidget(self.export_btn)
+        btn_row.addWidget(self.favorite_selected_btn)
+        btn_row.addWidget(self.unfavorite_selected_btn)
+        btn_row.addWidget(self.export_selected_btn)
         btn_row.addWidget(refresh_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -814,13 +859,13 @@ class SearchPage(QWidget):
             self.status_label.setText(f"搜索失败：{e}")
             QMessageBox.warning(self, "搜索失败", str(e))
 
-    def export_results(self):
-        if not self.results:
+    def _export_result_items(self, results, default_name):
+        if not results:
             return
         output_path, _ = QFileDialog.getSaveFileName(
             self,
             "导出检索结果",
-            "search_results.md",
+            default_name,
             "Markdown (*.md);;文本文件 (*.txt);;CSV 文件 (*.csv)",
         )
         if not output_path:
@@ -830,10 +875,48 @@ class SearchPage(QWidget):
             output_path += ".md"
             suffix = "md"
         try:
-            count = ResultExportService.export(self.results, output_path, suffix)
+            count = ResultExportService.export(results, output_path, suffix)
             QMessageBox.information(self, "导出完成", f"已导出 {count} 条结果：\n{output_path}")
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
+
+    def export_results(self):
+        self._export_result_items(self.results, "search_results.md")
+
+    def _selected_results(self) -> list:
+        if not self.table.selectionModel():
+            return []
+        rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
+        return [self.results[row] for row in rows if 0 <= row < len(self.results)]
+
+    def _update_selection_actions(self):
+        enabled = bool(self._selected_results())
+        self.favorite_selected_btn.setEnabled(enabled)
+        self.unfavorite_selected_btn.setEnabled(enabled)
+        self.export_selected_btn.setEnabled(enabled)
+
+    def set_selected_favorite(self, favorite: bool):
+        selected_rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
+        if not selected_rows:
+            return
+        service = self._get_service()
+        changed = 0
+        for row in selected_rows:
+            if row < 0 or row >= len(self.results):
+                continue
+            item = self.results[row]
+            document_id = item.get("document_id")
+            if document_id is None:
+                continue
+            service.set_document_favorite(document_id, favorite)
+            item["is_favorite"] = bool(favorite)
+            if self.table.item(row, 8):
+                self.table.item(row, 8).setText("是" if favorite else "")
+            changed += 1
+        self.status_label.setText(f"已{'' if favorite else '取消'}收藏 {changed} 个文档")
+
+    def export_selected_results(self):
+        self._export_result_items(self._selected_results(), "selected_search_results.md")
 
     def populate_table(self):
         self.table.setUpdatesEnabled(False)

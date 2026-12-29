@@ -4,14 +4,16 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from core.database import DatabaseManager
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtWidgets import QApplication
 
-from gui.pages.search_page import SearchPage
+from gui.pages.search_page import SearchPage, SearchResultDialog
 
 
 class SearchWorkbenchDatabaseTests(unittest.TestCase):
@@ -88,6 +90,7 @@ class SearchWorkbenchDatabaseTests(unittest.TestCase):
 class WorkbenchSearchService:
     def __init__(self):
         self.history_calls = []
+        self.favorite_calls = []
         self.items = [
             {"document_id": 1, "original_name": "alpha.md", "file_type": "md", "content": "alpha"},
             {"document_id": 2, "original_name": "beta.md", "file_type": "md", "content": "beta"},
@@ -120,6 +123,10 @@ class WorkbenchSearchService:
 
     def list_saved_searches(self):
         return []
+
+    def set_document_favorite(self, doc_id, favorite):
+        self.favorite_calls.append((doc_id, favorite))
+        return favorite
 
 
 class SearchWorkbenchGuiTests(unittest.TestCase):
@@ -209,6 +216,93 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
         self.assertEqual(page.tag_input.text(), "重点")
         self.assertTrue(page.favorite_only.isChecked())
         self.assertEqual(page.sort_combo.currentData(), "filename")
+        page.deleteLater()
+
+    def test_citation_text_contains_file_page_and_content(self):
+        result = {
+            "original_name": "guide.pdf",
+            "file_path": "C:/docs/guide.pdf",
+            "page_number": 3,
+            "snippet": "事务会保证一组操作的一致性。",
+        }
+
+        citation = SearchResultDialog._citation_text(result)
+
+        self.assertIn("guide.pdf", citation)
+        self.assertIn("第 3 页", citation)
+        self.assertIn("C:/docs/guide.pdf", citation)
+        self.assertIn("事务会保证一组操作的一致性", citation)
+
+    def test_citation_text_uses_chunk_when_page_is_missing(self):
+        result = {
+            "original_name": "notes.md",
+            "file_path": "C:/docs/notes.md",
+            "chunk_index": 2,
+            "content": "这是第三个知识分块。",
+        }
+
+        citation = SearchResultDialog._citation_text(result)
+
+        self.assertIn("notes.md", citation)
+        self.assertIn("分块 3", citation)
+        self.assertIn("这是第三个知识分块", citation)
+
+    def test_search_page_supports_extended_multi_row_selection(self):
+        page = SearchPage()
+        page.results = [
+            {"document_id": 1, "original_name": "a.md", "file_type": "md"},
+            {"document_id": 2, "original_name": "b.md", "file_type": "md"},
+            {"document_id": 3, "original_name": "c.md", "file_type": "md"},
+        ]
+        page.populate_table()
+        page.table.selectRow(0)
+        page.table.selectionModel().select(
+            page.table.model().index(1, 0),
+            QItemSelectionModel.Select | QItemSelectionModel.Rows,
+        )
+
+        selected = page._selected_results()
+
+        self.assertEqual([item["document_id"] for item in selected], [1, 2])
+        page.deleteLater()
+
+    def test_selected_favorite_skips_filename_only_items(self):
+        page = SearchPage()
+        service = WorkbenchSearchService()
+        page.service = service
+        page.results = [
+            {"original_name": "filename-only.md", "file_type": "md"},
+            {"document_id": 8, "original_name": "real.md", "file_type": "md"},
+        ]
+        page.populate_table()
+        page.table.selectRow(0)
+        page.table.selectionModel().select(
+            page.table.model().index(1, 0),
+            QItemSelectionModel.Select | QItemSelectionModel.Rows,
+        )
+
+        page.set_selected_favorite(True)
+
+        self.assertEqual(service.favorite_calls, [(8, True)])
+        page.deleteLater()
+
+    def test_export_selected_results_passes_only_selected_rows(self):
+        page = SearchPage()
+        page.results = [
+            {"document_id": 1, "original_name": "a.md", "file_type": "md"},
+            {"document_id": 2, "original_name": "b.md", "file_type": "md"},
+        ]
+        page.populate_table()
+        page.table.selectRow(1)
+        with patch(
+            "gui.pages.search_page.QFileDialog.getSaveFileName",
+            return_value=("selected.md", "Markdown (*.md)"),
+        ):
+            with patch("gui.pages.search_page.ResultExportService.export", return_value=1) as export:
+                with patch("gui.pages.search_page.QMessageBox.information"):
+                    page.export_selected_results()
+
+        self.assertEqual(export.call_args.args[0], [page.results[1]])
         page.deleteLater()
 
 
