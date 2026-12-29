@@ -17,6 +17,10 @@ class DatabaseManager:
         conn.execute("PRAGMA foreign_keys=ON")
         cursor = conn.cursor()
         cursor.executescript(SCHEMA)
+        try:
+            cursor.execute("ALTER TABLE documents ADD COLUMN file_mtime_ns INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         has_default_kb = cursor.execute("SELECT COUNT(*) FROM knowledge_bases WHERE id=1").fetchone()[0]
         if not has_default_kb:
             cursor.execute("INSERT OR IGNORE INTO knowledge_bases (id, name, description) VALUES (1, '默认知识库', '默认知识库')")
@@ -251,18 +255,27 @@ class DatabaseManager:
         conn.close()
         return len(job_rows)
 
-    def create_document(self, filename, original_name, file_type, file_size, file_path, kb_id=None) -> int:
+    def create_document(
+        self,
+        filename,
+        original_name,
+        file_type,
+        file_size,
+        file_path,
+        kb_id=None,
+        file_mtime_ns=None,
+    ) -> int:
         conn = self.get_connection()
         cursor = conn.cursor()
         if kb_id:
             cursor.execute(
-                "INSERT INTO documents (filename, original_name, file_type, file_size, file_path, kb_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (filename, original_name, file_type, file_size, file_path, kb_id)
+                "INSERT INTO documents (filename, original_name, file_type, file_size, file_path, kb_id, file_mtime_ns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (filename, original_name, file_type, file_size, file_path, kb_id, file_mtime_ns or 0)
             )
         else:
             cursor.execute(
-                "INSERT INTO documents (filename, original_name, file_type, file_size, file_path) VALUES (?, ?, ?, ?, ?)",
-                (filename, original_name, file_type, file_size, file_path)
+                "INSERT INTO documents (filename, original_name, file_type, file_size, file_path, file_mtime_ns) VALUES (?, ?, ?, ?, ?, ?)",
+                (filename, original_name, file_type, file_size, file_path, file_mtime_ns or 0)
             )
         doc_id = cursor.lastrowid
         target_kb_id = kb_id or 1
@@ -522,8 +535,8 @@ class DatabaseManager:
         conn.close()
         return cursor.rowcount > 0
 
-    def find_completed_document(self, file_path, file_size) -> dict | None:
-        """Find an already completed import with the same path and size."""
+    def find_completed_document(self, file_path, file_size, file_mtime_ns=None) -> dict | None:
+        """Find an already completed import with matching source metadata."""
         conn = self.get_connection()
         row = conn.execute(
             """SELECT * FROM documents
@@ -532,22 +545,27 @@ class DatabaseManager:
             (str(file_path), file_size),
         ).fetchone()
         conn.close()
+        if row and file_mtime_ns not in (None, 0):
+            stored_mtime = row["file_mtime_ns"] or 0
+            if stored_mtime and stored_mtime != file_mtime_ns:
+                return None
+        return dict(row) if row else None
 
-    def update_document_file_info(self, doc_id, file_size, file_type=None):
+    def update_document_file_info(self, doc_id, file_size, file_type=None, file_mtime_ns=None):
         conn = self.get_connection()
         if file_type:
             conn.execute(
-                "UPDATE documents SET file_size=?, file_type=?, updated_at=? WHERE id=?",
-                (file_size, file_type, datetime.now().isoformat(), doc_id),
+                "UPDATE documents SET file_size=?, file_type=?, file_mtime_ns=?, updated_at=? WHERE id=?",
+                (file_size, file_type, file_mtime_ns or 0, datetime.now().isoformat(), doc_id),
             )
         else:
             conn.execute(
-                "UPDATE documents SET file_size=?, updated_at=? WHERE id=?",
-                (file_size, datetime.now().isoformat(), doc_id),
+                "UPDATE documents SET file_size=?, file_mtime_ns=?, updated_at=? WHERE id=?",
+                (file_size, file_mtime_ns or 0, datetime.now().isoformat(), doc_id),
             )
         conn.commit()
         conn.close()
-        return dict(row) if row else None
+        return True
 
     def find_duplicate_documents(self, doc_id) -> list:
         """Return other documents with the same source path and file size."""
@@ -1432,6 +1450,7 @@ CREATE TABLE IF NOT EXISTS documents (
     file_type TEXT NOT NULL,
     file_size INTEGER NOT NULL,
     file_path TEXT NOT NULL,
+    file_mtime_ns INTEGER NOT NULL DEFAULT 0,
     total_chunks INTEGER DEFAULT 0,
     status TEXT DEFAULT 'pending',
     error_message TEXT,

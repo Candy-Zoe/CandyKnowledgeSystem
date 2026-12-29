@@ -41,6 +41,7 @@ class IngestionService:
         filename = path.name
         try:
             file_size = path.stat().st_size
+            file_mtime_ns = path.stat().st_mtime_ns
         except OSError as exc:
             return self._failed_result(file_path, 0, str(exc), on_progress, file_index)
 
@@ -53,7 +54,10 @@ class IngestionService:
 
         find_completed = getattr(self.database, "find_completed_document", None)
         if find_completed:
-            existing = find_completed(str(path), file_size)
+            try:
+                existing = find_completed(str(path), file_size, file_mtime_ns)
+            except TypeError:
+                existing = find_completed(str(path), file_size)
             if existing:
                 if kb_id:
                     link_document = getattr(self.database, "add_document_to_knowledge_base", None)
@@ -82,6 +86,7 @@ class IngestionService:
                 file_size=file_size,
                 file_path=str(path),
                 kb_id=kb_id,
+                file_mtime_ns=file_mtime_ns,
             )
             self.database.update_document_status(doc_id, "processing")
             self._notify(on_progress, file_index, 0, "正在解析文档...")
@@ -161,6 +166,7 @@ class IngestionService:
         path = Path(file_path)
         try:
             file_size = path.stat().st_size
+            file_mtime_ns = path.stat().st_mtime_ns
         except OSError as exc:
             return self._reingest_failed(document, str(exc), on_progress, file_index)
 
@@ -175,7 +181,10 @@ class IngestionService:
         try:
             update_file_info = getattr(self.database, "update_document_file_info", None)
             if update_file_info:
-                update_file_info(doc_id, file_size, file_type)
+                try:
+                    update_file_info(doc_id, file_size, file_type, file_mtime_ns)
+                except TypeError:
+                    update_file_info(doc_id, file_size, file_type)
             self.database.delete_document_chunks(doc_id)
             self.database.update_document_chunks(doc_id, 0)
             self.database.update_document_status(doc_id, "processing")

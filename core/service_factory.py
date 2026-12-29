@@ -7,6 +7,7 @@ from core.document_parser import DocumentParser
 from core.ingestion_service import IngestionService
 from core.knowledge_base_service import KnowledgeBaseService
 from core.text_processor import TextProcessor
+from core.ingestion_job_service import IngestionJobService
 
 
 def create_knowledge_base_service(db_path=None):
@@ -35,4 +36,12 @@ def create_ingestion_service(settings=None, database=None):
         text_processor=text_processor,
         database=database,
         max_file_size_bytes=max_size_mb * 1024 * 1024,
+    )
+
+
+def create_ingestion_job_service(settings=None, database=None):
+    database = database or DatabaseManager(str(config.DB_PATH))
+    return IngestionJobService(
+        ingestion_service=create_ingestion_service(settings=settings, database=database),
+        database=database,
     )
