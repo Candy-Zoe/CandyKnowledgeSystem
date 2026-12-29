@@ -49,6 +49,7 @@ class MainWindow(QMainWindow):
             ("文件处理", "upload"),
             ("内容检索", "search"),
             ("文档管理", "documents"),
+            ("知识卡片", "cards"),
             ("知识库", "knowledge_bases"),
         ]
 
@@ -91,12 +92,14 @@ class MainWindow(QMainWindow):
         from gui.pages.documents_page import DocumentsPage
         from gui.pages.search_page import SearchPage
         from gui.pages.knowledge_bases_page import KnowledgeBasesPage
+        from gui.pages.cards_page import CardsPage
 
         page_map = {
             "upload": UploadPage,
             "search": SearchPage,
             "documents": DocumentsPage,
             "knowledge_bases": KnowledgeBasesPage,
+            "cards": CardsPage,
         }
         return page_map[page_id]()
 
