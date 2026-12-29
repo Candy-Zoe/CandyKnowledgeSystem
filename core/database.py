@@ -1,4 +1,5 @@
 import re
+import json
 import sqlite3
 import time
 from datetime import datetime
@@ -181,6 +182,135 @@ class DatabaseManager:
         conn.commit()
         conn.close()
         return normalized
+
+    @staticmethod
+    def _serialize_search_criteria(criteria) -> str:
+        return json.dumps(criteria if isinstance(criteria, dict) else {}, ensure_ascii=False, sort_keys=True)
+
+    @staticmethod
+    def _deserialize_search_criteria(criteria_json) -> dict:
+        try:
+            criteria = json.loads(criteria_json or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        return criteria if isinstance(criteria, dict) else {}
+
+    def record_search_history(self, criteria: dict, max_items: int = 20) -> dict:
+        criteria_json = self._serialize_search_criteria(criteria)
+        now = datetime.now().isoformat()
+        keep_count = max(1, int(max_items or 20))
+        conn = self.get_connection()
+        conn.execute(
+            """INSERT INTO search_history (criteria_json, last_used_at)
+               VALUES (?, ?)
+               ON CONFLICT(criteria_json) DO UPDATE SET last_used_at=excluded.last_used_at""",
+            (criteria_json, now),
+        )
+        conn.execute(
+            """DELETE FROM search_history
+               WHERE id NOT IN (
+                   SELECT id FROM search_history
+                   ORDER BY last_used_at DESC, id DESC
+                   LIMIT ?
+               )""",
+            (keep_count,),
+        )
+        row = conn.execute(
+            "SELECT id, criteria_json, last_used_at FROM search_history WHERE criteria_json=?",
+            (criteria_json,),
+        ).fetchone()
+        conn.commit()
+        conn.close()
+        return {
+            "id": row["id"],
+            "criteria": self._deserialize_search_criteria(row["criteria_json"]),
+            "last_used_at": row["last_used_at"],
+        }
+
+    def list_search_history(self, limit: int = 20) -> list:
+        keep_count = max(1, int(limit or 20))
+        conn = self.get_connection()
+        rows = conn.execute(
+            """SELECT id, criteria_json, last_used_at
+               FROM search_history
+               ORDER BY last_used_at DESC, id DESC
+               LIMIT ?""",
+            (keep_count,),
+        ).fetchall()
+        conn.close()
+        return [
+            {
+                "id": row["id"],
+                "criteria": self._deserialize_search_criteria(row["criteria_json"]),
+                "last_used_at": row["last_used_at"],
+            }
+            for row in rows
+        ]
+
+    def clear_search_history(self) -> None:
+        conn = self.get_connection()
+        conn.execute("DELETE FROM search_history")
+        conn.commit()
+        conn.close()
+
+    def create_saved_search(self, name: str, criteria: dict) -> int:
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValueError("保存搜索名称不能为空")
+        criteria_json = self._serialize_search_criteria(criteria)
+        now = datetime.now().isoformat()
+        conn = self.get_connection()
+        cursor = conn.execute(
+            """INSERT INTO saved_searches (name, criteria_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?)""",
+            (normalized_name, criteria_json, now, now),
+        )
+        saved_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return saved_id
+
+    def list_saved_searches(self) -> list:
+        conn = self.get_connection()
+        rows = conn.execute(
+            """SELECT id, name, criteria_json, created_at, updated_at
+               FROM saved_searches
+               ORDER BY updated_at DESC, id DESC"""
+        ).fetchall()
+        conn.close()
+        return [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "criteria": self._deserialize_search_criteria(row["criteria_json"]),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
+    def update_saved_search(self, saved_id: int, name: str, criteria: dict) -> bool:
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValueError("保存搜索名称不能为空")
+        now = datetime.now().isoformat()
+        conn = self.get_connection()
+        cursor = conn.execute(
+            """UPDATE saved_searches
+               SET name=?, criteria_json=?, updated_at=?
+               WHERE id=?""",
+            (normalized_name, self._serialize_search_criteria(criteria), now, saved_id),
+        )
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
+
+    def delete_saved_search(self, saved_id: int) -> bool:
+        conn = self.get_connection()
+        cursor = conn.execute("DELETE FROM saved_searches WHERE id=?", (saved_id,))
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
 
     def find_completed_document(self, file_path, file_size) -> dict | None:
         """Find an already completed import with the same path and size."""
@@ -1123,6 +1253,20 @@ CREATE TABLE IF NOT EXISTS document_annotations (
     is_favorite INTEGER NOT NULL DEFAULT 0,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS search_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    criteria_json TEXT NOT NULL UNIQUE,
+    last_used_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    criteria_json TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS chunks (

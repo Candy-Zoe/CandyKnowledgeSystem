@@ -95,6 +95,33 @@ class RecordingDatabase:
         self.calls.append(("delete_document", doc_id))
         return True
 
+    def record_search_history(self, criteria, max_items=20):
+        self.calls.append(("record_search_history", criteria, max_items))
+        return {"criteria": criteria}
+
+    def list_search_history(self, limit=20):
+        self.calls.append(("list_search_history", limit))
+        return [{"criteria": {"keywords": "alpha"}}]
+
+    def clear_search_history(self):
+        self.calls.append(("clear_search_history",))
+
+    def create_saved_search(self, name, criteria):
+        self.calls.append(("create_saved_search", name, criteria))
+        return 7
+
+    def list_saved_searches(self):
+        self.calls.append(("list_saved_searches",))
+        return [{"id": 7, "name": "常用", "criteria": {"keywords": "alpha"}}]
+
+    def update_saved_search(self, saved_id, name, criteria):
+        self.calls.append(("update_saved_search", saved_id, name, criteria))
+        return True
+
+    def delete_saved_search(self, saved_id):
+        self.calls.append(("delete_saved_search", saved_id))
+        return True
+
 
 class KnowledgeBaseServiceTests(unittest.TestCase):
     def setUp(self):
@@ -198,6 +225,30 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
                 ("move_document_to_knowledge_base", 1, 3),
                 ("delete_document", 1),
                 ("delete_knowledge_base", 3),
+            ],
+        )
+
+    def test_search_workbench_operations_delegate_to_database(self):
+        criteria = {"keywords": "alpha", "match_mode": "all"}
+
+        self.assertEqual(self.service.record_search_history(criteria, max_items=5), {"criteria": criteria})
+        self.assertEqual(self.service.list_search_history(limit=5), [{"criteria": {"keywords": "alpha"}}])
+        self.service.clear_search_history()
+        self.assertEqual(self.service.create_saved_search("常用", criteria), 7)
+        self.assertEqual(self.service.list_saved_searches()[0]["name"], "常用")
+        self.assertTrue(self.service.update_saved_search(7, "更新", criteria))
+        self.assertTrue(self.service.delete_saved_search(7))
+
+        self.assertEqual(
+            self.database.calls[-7:],
+            [
+                ("record_search_history", criteria, 5),
+                ("list_search_history", 5),
+                ("clear_search_history",),
+                ("create_saved_search", "常用", criteria),
+                ("list_saved_searches",),
+                ("update_saved_search", 7, "更新", criteria),
+                ("delete_saved_search", 7),
             ],
         )
 

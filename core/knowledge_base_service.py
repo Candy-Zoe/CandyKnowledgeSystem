@@ -72,6 +72,27 @@ class KnowledgeBaseService:
     def set_document_note(self, doc_id, note):
         return self.database.set_document_note(doc_id, note)
 
+    def record_search_history(self, criteria, max_items=20):
+        return self.database.record_search_history(criteria, max_items=max_items)
+
+    def list_search_history(self, limit=20):
+        return self.database.list_search_history(limit=limit)
+
+    def clear_search_history(self):
+        return self.database.clear_search_history()
+
+    def create_saved_search(self, name, criteria):
+        return self.database.create_saved_search(name, criteria)
+
+    def list_saved_searches(self):
+        return self.database.list_saved_searches()
+
+    def update_saved_search(self, saved_id, name, criteria):
+        return self.database.update_saved_search(saved_id, name, criteria)
+
+    def delete_saved_search(self, saved_id):
+        return self.database.delete_saved_search(saved_id)
+
     def search_content(
         self,
         keywords,
