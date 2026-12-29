@@ -17,6 +17,8 @@
 2. **SQLite 知识库**
    - 上传文件后自动解析、分块、写入 `data/knowledge.db`。
    - 支持一次选择多个文件批量导入。
+   - “文件处理”中心会持久化批量任务，显示每个文件的进度、结果和错误原因。
+   - 支持暂停、继续、取消剩余任务、失败重试；未变化文件会自动跳过解析。
    - 支持多个知识库分类管理，文档和知识库是多对多关系。
    - 文档管理页可以把选中文档复制到其他知识库，或移动到其他知识库。
    - 文档记录、分块内容、全文检索索引都保存在 SQLite。
@@ -51,6 +53,7 @@ core/
   document_parser.py         文件类型调度与嵌入资源扫描
   parsers/                   各格式解析器集合
   ingestion_service.py       文件导入编排：解析、分块、状态和保存
+  ingestion_job_service.py   批量文件处理任务调度
   knowledge_base_service.py  知识库、文档和检索应用服务
   service_factory.py         桌面端服务组装入口
   database.py                SQLite 知识库与检索
@@ -58,7 +61,7 @@ core/
 gui/
   main_window.py             主窗口
   pages/
-    upload_page.py           导入文件生成知识库
+    upload_page.py           文件处理中心与任务历史
     search_page.py           关键词检索与原文预览
     documents_page.py        文档管理
     knowledge_bases_page.py  知识库管理
