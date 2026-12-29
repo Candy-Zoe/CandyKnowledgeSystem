@@ -91,6 +91,10 @@ class RecordingDatabase:
         self.calls.append(("add_document_to_knowledge_base", doc_id, kb_id))
         return True
 
+    def list_document_knowledge_base_ids(self, doc_id):
+        self.calls.append(("list_document_knowledge_base_ids", doc_id))
+        return [2, 3]
+
     def remove_document_from_knowledge_base(self, doc_id, kb_id):
         self.calls.append(("remove_document_from_knowledge_base", doc_id, kb_id))
         return True
@@ -229,14 +233,16 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
 
     def test_document_relationship_mutations_delegate_to_database(self):
         self.assertTrue(self.service.add_document_to_knowledge_base(1, 2))
+        self.assertEqual(self.service.list_document_knowledge_base_ids(1), [2, 3])
         self.assertTrue(self.service.remove_document_from_knowledge_base(1, 2))
         self.assertTrue(self.service.move_document_to_knowledge_base(1, 3))
         self.assertTrue(self.service.delete_document(1))
         self.assertTrue(self.service.delete_knowledge_base(3))
         self.assertEqual(
-            self.database.calls[-5:],
+            self.database.calls[-6:],
             [
                 ("add_document_to_knowledge_base", 1, 2),
+                ("list_document_knowledge_base_ids", 1),
                 ("remove_document_from_knowledge_base", 1, 2),
                 ("move_document_to_knowledge_base", 1, 3),
                 ("delete_document", 1),

@@ -1700,6 +1700,16 @@ class DatabaseManager:
         conn.close()
         return True
 
+    def list_document_knowledge_base_ids(self, doc_id: int) -> list[int]:
+        conn = self.get_connection()
+        rows = conn.execute(
+            """SELECT kb_id FROM document_knowledge_bases
+               WHERE document_id=? ORDER BY kb_id""",
+            (doc_id,),
+        ).fetchall()
+        conn.close()
+        return [int(row["kb_id"]) for row in rows]
+
     def remove_document_from_knowledge_base(self, doc_id: int, kb_id: int) -> bool:
         """Remove one document-to-knowledge-base association without deleting the document."""
         conn = self.get_connection()

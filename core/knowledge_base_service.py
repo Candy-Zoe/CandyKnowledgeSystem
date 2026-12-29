@@ -208,6 +208,9 @@ class KnowledgeBaseService:
     def add_document_to_knowledge_base(self, doc_id, kb_id):
         return self.database.add_document_to_knowledge_base(doc_id, kb_id)
 
+    def list_document_knowledge_base_ids(self, doc_id):
+        return self.database.list_document_knowledge_base_ids(doc_id)
+
     def remove_document_from_knowledge_base(self, doc_id, kb_id):
         return self.database.remove_document_from_knowledge_base(doc_id, kb_id)
 

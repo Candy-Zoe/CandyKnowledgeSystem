@@ -46,6 +46,18 @@ class DocumentAssociationActionsTests(unittest.TestCase):
         self.assertEqual(self.db.get_document_content(self.doc_id), "文档正文")
         self.assertEqual(self.db.get_document(self.doc_id)["kb_id"], self.second_kb)
 
+    def test_list_document_knowledge_base_ids_returns_sorted_associations(self):
+        self.assertEqual(
+            self.db.list_document_knowledge_base_ids(self.doc_id),
+            [self.first_kb, self.second_kb],
+        )
+
+    def test_list_document_knowledge_base_ids_returns_empty_after_last_association_is_removed(self):
+        self.db.remove_document_from_knowledge_base(self.doc_id, self.first_kb)
+        self.db.remove_document_from_knowledge_base(self.doc_id, self.second_kb)
+
+        self.assertEqual(self.db.list_document_knowledge_base_ids(self.doc_id), [])
+
     def test_removing_last_association_keeps_document_as_unclassified(self):
         self.assertTrue(self.db.remove_document_from_knowledge_base(self.doc_id, self.first_kb))
         self.assertTrue(self.db.remove_document_from_knowledge_base(self.doc_id, self.second_kb))
