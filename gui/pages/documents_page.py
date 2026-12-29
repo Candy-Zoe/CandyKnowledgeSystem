@@ -180,6 +180,10 @@ class DocumentsPage(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("搜索文档...")
         self.search_input.textChanged.connect(self.filter_documents)
+        self.view_filter = QComboBox()
+        self.view_filter.addItem("正常文档", "normal")
+        self.view_filter.addItem("回收站", "trash")
+        self.view_filter.currentIndexChanged.connect(self.load_documents)
         self.kb_filter = QComboBox()
         self.kb_filter.setMinimumWidth(150)
         self.kb_filter.currentIndexChanged.connect(self.load_documents)
@@ -205,6 +209,7 @@ class DocumentsPage(QWidget):
         refresh_btn = QPushButton("🔄 刷新")
         refresh_btn.clicked.connect(self.load_documents)
         filter_row.addWidget(self.search_input)
+        filter_row.addWidget(self.view_filter)
         filter_row.addWidget(self.kb_filter)
         filter_row.addWidget(self.tag_filter)
         filter_row.addWidget(self.file_type_filter)
@@ -225,24 +230,31 @@ class DocumentsPage(QWidget):
         btn_row = QHBoxLayout()
         view_btn = QPushButton("👁 查看内容")
         view_btn.clicked.connect(self.view_document)
-        copy_btn = QPushButton("复制到知识库")
-        copy_btn.clicked.connect(self.copy_to_knowledge_base)
-        move_btn = QPushButton("移动到知识库")
-        move_btn.clicked.connect(self.move_to_knowledge_base)
+        self.copy_btn = QPushButton("复制到知识库")
+        self.copy_btn.clicked.connect(self.copy_to_knowledge_base)
+        self.move_btn = QPushButton("移动到知识库")
+        self.move_btn.clicked.connect(self.move_to_knowledge_base)
         self.remove_btn = QPushButton("从知识库移除")
         self.remove_btn.clicked.connect(self.remove_from_knowledge_base)
-        self.hard_delete_btn = QPushButton("彻底删除文档")
-        self.hard_delete_btn.clicked.connect(self.hard_delete_selected)
+        self.hard_delete_btn = QPushButton("移入回收站")
+        self.hard_delete_btn.clicked.connect(self.soft_delete_selected)
+        self.restore_btn = QPushButton("恢复文档")
+        self.restore_btn.clicked.connect(self.restore_selected)
+        self.purge_btn = QPushButton("永久删除")
+        self.purge_btn.clicked.connect(self.purge_selected)
         self.reparse_btn = QPushButton("重新解析")
         self.reparse_btn.clicked.connect(self.reparse_selected)
         btn_row.addWidget(view_btn)
-        btn_row.addWidget(copy_btn)
-        btn_row.addWidget(move_btn)
+        btn_row.addWidget(self.copy_btn)
+        btn_row.addWidget(self.move_btn)
         btn_row.addWidget(self.remove_btn)
         btn_row.addWidget(self.reparse_btn)
         btn_row.addWidget(self.hard_delete_btn)
+        btn_row.addWidget(self.restore_btn)
+        btn_row.addWidget(self.purge_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
+        self._update_trash_actions()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -297,13 +309,30 @@ class DocumentsPage(QWidget):
         try:
             kb_id = self.kb_filter.currentData()
             filters = self._current_document_filters()
-            if kb_id:
+            if self.view_filter.currentData() == "trash":
+                if kb_id:
+                    docs = self._get_service().list_deleted_documents(kb_id=kb_id, **filters)
+                else:
+                    docs = self._get_service().list_deleted_documents(**filters)
+            elif kb_id:
                 docs = self._get_service().list_documents_by_knowledge_base(kb_id, **filters)
             else:
                 docs = self._get_service().list_documents(**filters)
             self.populate_table(docs)
+            self._update_trash_actions()
         except Exception as e:
             print(f"加载文档失败: {e}")
+
+    def _update_trash_actions(self):
+        in_trash = self.view_filter.currentData() == "trash"
+        self.copy_btn.setVisible(not in_trash)
+        self.move_btn.setVisible(not in_trash)
+        self.remove_btn.setVisible(not in_trash)
+        self.reparse_btn.setVisible(not in_trash)
+        self.hard_delete_btn.setVisible(not in_trash)
+        self.hard_delete_btn.setText("移入回收站" if not in_trash else "永久删除")
+        self.restore_btn.setVisible(in_trash)
+        self.purge_btn.setVisible(in_trash)
 
     def _apply_filters(self, docs):
         keyword = self.search_input.text().lower().strip()
@@ -517,19 +546,57 @@ class DocumentsPage(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "错误", str(e))
 
-    def hard_delete_selected(self):
+    def soft_delete_selected(self):
         doc_ids = self._selected_doc_ids()
         if not doc_ids:
             return
         reply = QMessageBox.question(
             self,
-            "确认彻底删除",
+            "确认移入回收站",
             (
-                f"确定要彻底删除选中的 {len(doc_ids)} 个文档吗？\n\n"
-                "这将删除原文、全部分块和所有知识库关联；已有知识卡片会保留，"
-                "但其文档来源会断开。"
+                f"确定要将选中的 {len(doc_ids)} 个文档移入回收站吗？\n\n"
+                "文档内容和知识库关联会保留，之后可以恢复。"
             ),
             QMessageBox.Yes | QMessageBox.No
+        )
+        if reply == QMessageBox.Yes:
+            try:
+                for doc_id in doc_ids:
+                    self._get_service().soft_delete_document(doc_id)
+                self.load_documents()
+            except Exception as e:
+                QMessageBox.warning(self, "错误", str(e))
+
+    def restore_selected(self):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            return
+        reply = QMessageBox.question(
+            self,
+            "确认恢复",
+            f"确定要恢复选中的 {len(doc_ids)} 个文档吗？",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            try:
+                for doc_id in doc_ids:
+                    self._get_service().restore_document(doc_id)
+                self.load_documents()
+            except Exception as e:
+                QMessageBox.warning(self, "错误", str(e))
+
+    def purge_selected(self):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            return
+        reply = QMessageBox.question(
+            self,
+            "确认永久删除",
+            (
+                f"确定要永久删除选中的 {len(doc_ids)} 个文档吗？\n\n"
+                "此操作不可恢复，将删除原文、分块和所有知识库关联。"
+            ),
+            QMessageBox.Yes | QMessageBox.No,
         )
         if reply == QMessageBox.Yes:
             try:
@@ -539,6 +606,10 @@ class DocumentsPage(QWidget):
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))
 
+    def hard_delete_selected(self):
+        """Keep the explicit hard-delete callable for integrations."""
+        self.purge_selected()
+
     def delete_selected(self):
-        """Keep the old callable name for integrations while using global deletion semantics."""
-        self.hard_delete_selected()
+        """Keep the old callable name while routing normal deletion to the trash."""
+        self.soft_delete_selected()

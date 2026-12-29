@@ -216,7 +216,94 @@ class DocumentMetadataTests(unittest.TestCase):
     def test_documents_page_exposes_separate_association_remove_and_global_delete_actions(self):
         page = DocumentsPage()
         self.assertEqual(page.remove_btn.text(), "从知识库移除")
-        self.assertEqual(page.hard_delete_btn.text(), "彻底删除文档")
+        self.assertEqual(page.hard_delete_btn.text(), "移入回收站")
+        self.assertEqual(page.restore_btn.text(), "恢复文档")
+        self.assertEqual(page.purge_btn.text(), "永久删除")
+        self.assertEqual(page.view_filter.currentData(), "normal")
+        page.deleteLater()
+
+    def test_documents_page_loads_deleted_documents_in_trash_view(self):
+        class TrashListService:
+            def __init__(self):
+                self.calls = []
+
+            def list_deleted_documents(self, **filters):
+                self.calls.append(filters)
+                return []
+
+        service = TrashListService()
+        page = DocumentsPage()
+        page.service = service
+        page.view_filter.setCurrentIndex(page.view_filter.findData("trash"))
+        page.load_documents()
+
+        self.assertEqual(service.calls[-1], {})
+        self.assertTrue(page.remove_btn.isHidden())
+        self.assertFalse(page.restore_btn.isHidden())
+        self.assertFalse(page.purge_btn.isHidden())
+        page.deleteLater()
+
+    def test_documents_page_moves_selected_document_to_trash(self):
+        class TrashActionService:
+            def __init__(self):
+                self.calls = []
+
+            def soft_delete_document(self, doc_id):
+                self.calls.append(doc_id)
+                return True
+
+        service = TrashActionService()
+        page = DocumentsPage()
+        page.service = service
+        page._selected_doc_ids = lambda: [9]
+        page.load_documents = lambda: None
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            page.soft_delete_selected()
+
+        self.assertEqual(service.calls, [9])
+        page.deleteLater()
+
+    def test_documents_page_restores_selected_trash_document(self):
+        class TrashActionService:
+            def __init__(self):
+                self.calls = []
+
+            def restore_document(self, doc_id):
+                self.calls.append(doc_id)
+                return True
+
+        service = TrashActionService()
+        page = DocumentsPage()
+        page.service = service
+        page._selected_doc_ids = lambda: [9]
+        page.load_documents = lambda: None
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            page.restore_selected()
+
+        self.assertEqual(service.calls, [9])
+        page.deleteLater()
+
+    def test_documents_page_permanently_deletes_selected_trash_document(self):
+        class TrashActionService:
+            def __init__(self):
+                self.calls = []
+
+            def delete_document(self, doc_id):
+                self.calls.append(doc_id)
+                return True
+
+        service = TrashActionService()
+        page = DocumentsPage()
+        page.service = service
+        page._selected_doc_ids = lambda: [9]
+        page.load_documents = lambda: None
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            page.purge_selected()
+
+        self.assertEqual(service.calls, [9])
         page.deleteLater()
 
     def test_remove_from_specific_knowledge_base_only_removes_current_association(self):
@@ -266,12 +353,12 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertEqual(service.calls, [(9, 8)])
         page.deleteLater()
 
-    def test_global_delete_action_calls_delete_document_after_explicit_confirmation(self):
+    def test_delete_action_moves_document_to_trash_after_explicit_confirmation(self):
         class DeleteService:
             def __init__(self):
                 self.calls = []
 
-            def delete_document(self, doc_id):
+            def soft_delete_document(self, doc_id):
                 self.calls.append(doc_id)
                 return True
 
