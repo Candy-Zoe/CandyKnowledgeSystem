@@ -223,9 +223,22 @@ class DocumentsPage(QWidget):
         self.table.setHorizontalHeaderLabels(["ID", "文件名", "知识库", "类型", "大小", "分块数", "状态", "标签", "收藏", "创建时间"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.doubleClicked.connect(self.view_document)
+        self.table.itemSelectionChanged.connect(self._update_selected_count)
         layout.addWidget(self.table)
+
+        batch_row = QHBoxLayout()
+        self.selected_count_label = QLabel("已选 0 项")
+        self.selected_count_label.setStyleSheet("color: #4b5563; font-size: 12px;")
+        self.batch_action_combo = QComboBox()
+        self.batch_action_btn = QPushButton("执行批量操作")
+        self.batch_action_btn.clicked.connect(self.execute_batch_action)
+        batch_row.addWidget(self.selected_count_label)
+        batch_row.addWidget(self.batch_action_combo, 1)
+        batch_row.addWidget(self.batch_action_btn)
+        layout.addLayout(batch_row)
 
         btn_row = QHBoxLayout()
         view_btn = QPushButton("👁 查看内容")
@@ -333,6 +346,67 @@ class DocumentsPage(QWidget):
         self.hard_delete_btn.setText("移入回收站" if not in_trash else "永久删除")
         self.restore_btn.setVisible(in_trash)
         self.purge_btn.setVisible(in_trash)
+        if hasattr(self, "batch_action_combo"):
+            self.batch_action_combo.blockSignals(True)
+            self.batch_action_combo.clear()
+            if in_trash:
+                self.batch_action_combo.addItem("批量恢复", "restore")
+                self.batch_action_combo.addItem("批量永久删除", "purge")
+            else:
+                self.batch_action_combo.addItem("批量收藏", "favorite")
+                self.batch_action_combo.addItem("批量取消收藏", "unfavorite")
+                self.batch_action_combo.addItem("批量设置标签", "tags")
+                self.batch_action_combo.addItem("批量复制到知识库", "add_kb")
+                self.batch_action_combo.addItem("批量移动到知识库", "move_kb")
+                self.batch_action_combo.addItem("批量从知识库移除", "remove_kb")
+                self.batch_action_combo.addItem("批量移入回收站", "trash")
+            self.batch_action_combo.blockSignals(False)
+
+    def _update_selected_count(self):
+        if hasattr(self, "selected_count_label"):
+            self.selected_count_label.setText(f"已选 {len(self._selected_doc_ids())} 项")
+
+    @staticmethod
+    def _batch_result_message(result):
+        return (
+            f"请求 {result.get('requested', 0)} 项，成功 {result.get('succeeded', 0)} 项，"
+            f"跳过 {result.get('skipped', 0)} 项，失败 {result.get('failed', 0)} 项"
+        )
+
+    def _run_batch_service_action(self, title, method_name, *args):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            QMessageBox.information(self, "提示", "请先选择一个或多个文档")
+            return False
+        try:
+            result = getattr(self._get_service(), method_name)(doc_ids, *args)
+            self.load_documents()
+            if result.get("failed", 0):
+                detail = "; ".join(result.get("errors") or [])
+                QMessageBox.warning(self, f"{title}失败", f"{self._batch_result_message(result)}\n{detail}")
+            else:
+                QMessageBox.information(self, title, self._batch_result_message(result))
+            return result.get("failed", 0) == 0
+        except Exception as exc:
+            QMessageBox.warning(self, f"{title}失败", str(exc))
+            return False
+
+    def execute_batch_action(self):
+        action = self.batch_action_combo.currentData()
+        actions = {
+            "favorite": lambda: self.batch_set_favorite(True),
+            "unfavorite": lambda: self.batch_set_favorite(False),
+            "tags": self.batch_set_tags,
+            "add_kb": self.batch_add_to_knowledge_base,
+            "move_kb": self.batch_move_to_knowledge_base,
+            "remove_kb": self.batch_remove_from_knowledge_base,
+            "trash": self.batch_soft_delete_selected,
+            "restore": self.batch_restore_selected,
+            "purge": self.batch_purge_selected,
+        }
+        action_handler = actions.get(action)
+        if action_handler:
+            action_handler()
 
     def _apply_filters(self, docs):
         keyword = self.search_input.text().lower().strip()
@@ -476,6 +550,103 @@ class DocumentsPage(QWidget):
             if item:
                 doc_ids.append(int(item.text()))
         return doc_ids
+
+    def batch_set_favorite(self, favorite):
+        return self._run_batch_service_action(
+            "批量收藏" if favorite else "批量取消收藏",
+            "batch_set_document_favorite",
+            bool(favorite),
+        )
+
+    def batch_set_tags(self, tags=None):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            QMessageBox.information(self, "提示", "请先选择一个或多个文档")
+            return False
+        if tags is None:
+            tags_text, ok = QInputDialog.getText(self, "批量设置标签", "标签（逗号分隔）:")
+            if not ok:
+                return False
+            tags = [tag.strip() for tag in tags_text.replace("，", ",").split(",")]
+        try:
+            result = self._get_service().batch_set_document_tags(doc_ids, tags)
+            self.load_documents()
+            QMessageBox.information(self, "批量设置标签", self._batch_result_message(result))
+            return result.get("failed", 0) == 0
+        except Exception as exc:
+            QMessageBox.warning(self, "批量设置标签失败", str(exc))
+            return False
+
+    def batch_add_to_knowledge_base(self):
+        kb_id = self._choose_knowledge_base("批量复制到知识库")
+        if kb_id is None:
+            return False
+        return self._run_batch_service_action(
+            "批量复制到知识库", "batch_add_documents_to_knowledge_base", kb_id
+        )
+
+    def batch_move_to_knowledge_base(self):
+        kb_id = self._choose_knowledge_base("批量移动到知识库")
+        if kb_id is None:
+            return False
+        return self._run_batch_service_action(
+            "批量移动到知识库", "batch_move_documents_to_knowledge_base", kb_id
+        )
+
+    def batch_remove_from_knowledge_base(self):
+        kb_id = self.kb_filter.currentData()
+        if kb_id is None:
+            kb_id = self._choose_knowledge_base("批量从知识库移除")
+        if kb_id is None:
+            return False
+        return self._run_batch_service_action(
+            "批量从知识库移除", "batch_remove_documents_from_knowledge_base", kb_id
+        )
+
+    def batch_soft_delete_selected(self):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            QMessageBox.information(self, "提示", "请先选择一个或多个文档")
+            return False
+        reply = QMessageBox.question(
+            self,
+            "确认批量移入回收站",
+            f"确定要将选中的 {len(doc_ids)} 个文档移入回收站吗？\n文档内容和知识库关联会保留。",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return False
+        return self._run_batch_service_action("批量移入回收站", "batch_soft_delete_documents")
+
+    def batch_restore_selected(self):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            QMessageBox.information(self, "提示", "请先选择一个或多个文档")
+            return False
+        reply = QMessageBox.question(
+            self,
+            "确认批量恢复",
+            f"确定要恢复选中的 {len(doc_ids)} 个文档吗？",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return False
+        return self._run_batch_service_action("批量恢复", "batch_restore_documents")
+
+    def batch_purge_selected(self):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            QMessageBox.information(self, "提示", "请先选择一个或多个文档")
+            return False
+        reply = QMessageBox.question(
+            self,
+            "确认批量永久删除",
+            f"确定要永久删除选中的 {len(doc_ids)} 个文档吗？\n此操作不可恢复。",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return False
+        return self._run_batch_service_action("批量永久删除", "batch_purge_documents")
 
     def _choose_knowledge_base(self, title: str):
         kbs = self._get_service().list_knowledge_bases()

@@ -8,7 +8,7 @@ from core.knowledge_base_service import KnowledgeBaseService
 
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidget
 from gui.pages.documents_page import DocumentDetailDialog, DocumentsPage
 
 
@@ -372,6 +372,91 @@ class DocumentMetadataTests(unittest.TestCase):
             page.delete_selected()
 
         self.assertEqual(service.calls, [9])
+        page.deleteLater()
+
+    def test_documents_page_exposes_batch_action_toolbar_and_selection_count(self):
+        page = DocumentsPage()
+
+        self.assertTrue(hasattr(page, "selected_count_label"))
+        self.assertTrue(hasattr(page, "batch_action_combo"))
+        self.assertTrue(hasattr(page, "batch_action_btn"))
+        self.assertEqual(page.selected_count_label.text(), "已选 0 项")
+        self.assertEqual(page.table.selectionMode(), QTableWidget.ExtendedSelection)
+        page.deleteLater()
+
+    def test_batch_favorite_action_delegates_and_refreshes(self):
+        class BatchService:
+            def __init__(self):
+                self.calls = []
+
+            def batch_set_document_favorite(self, doc_ids, favorite):
+                self.calls.append((doc_ids, favorite))
+                return {"requested": 2, "succeeded": 2, "skipped": 0, "failed": 0, "errors": []}
+
+        page = DocumentsPage()
+        page.service = BatchService()
+        page._selected_doc_ids = lambda: [9, 10]
+        page.load_documents = lambda: setattr(page, "refreshed", True)
+
+        with patch.object(QMessageBox, "information"):
+            page.batch_set_favorite(True)
+
+        self.assertEqual(page.service.calls, [([9, 10], True)])
+        self.assertTrue(page.refreshed)
+        page.deleteLater()
+
+    def test_batch_add_to_knowledge_base_uses_selected_target(self):
+        class BatchService:
+            def __init__(self):
+                self.calls = []
+
+            def batch_add_documents_to_knowledge_base(self, doc_ids, kb_id):
+                self.calls.append((doc_ids, kb_id))
+                return {"requested": 2, "succeeded": 2, "skipped": 0, "failed": 0, "errors": []}
+
+        page = DocumentsPage()
+        page.service = BatchService()
+        page._selected_doc_ids = lambda: [9, 10]
+        page._choose_knowledge_base = lambda title: 7
+        page.load_documents = lambda: setattr(page, "refreshed", True)
+
+        with patch.object(QMessageBox, "information"):
+            page.batch_add_to_knowledge_base()
+
+        self.assertEqual(page.service.calls, [([9, 10], 7)])
+        self.assertTrue(page.refreshed)
+        page.deleteLater()
+
+    def test_batch_trash_action_requires_confirmation_and_uses_batch_service(self):
+        class BatchService:
+            def __init__(self):
+                self.calls = []
+
+            def batch_soft_delete_documents(self, doc_ids):
+                self.calls.append(doc_ids)
+                return {"requested": 2, "succeeded": 2, "skipped": 0, "failed": 0, "errors": []}
+
+        page = DocumentsPage()
+        page.service = BatchService()
+        page._selected_doc_ids = lambda: [9, 10]
+        page.load_documents = lambda: setattr(page, "refreshed", True)
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            with patch.object(QMessageBox, "information"):
+                page.batch_soft_delete_selected()
+
+        self.assertEqual(page.service.calls, [[9, 10]])
+        self.assertTrue(page.refreshed)
+        page.deleteLater()
+
+    def test_batch_action_with_no_selection_shows_prompt(self):
+        page = DocumentsPage()
+        page._selected_doc_ids = lambda: []
+
+        with patch.object(QMessageBox, "information") as information:
+            page.batch_set_favorite(True)
+
+        self.assertTrue(information.called)
         page.deleteLater()
 
     def test_documents_page_filters_by_tag(self):
