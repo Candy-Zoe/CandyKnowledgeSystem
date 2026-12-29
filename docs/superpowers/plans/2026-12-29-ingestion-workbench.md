@@ -148,11 +148,11 @@
 - Modify: `README.md`
 - Test: existing test suite
 
-- [ ] **Step 1: Update Chinese and English project docs**
+- [x] **Step 1: Update Chinese and English project docs**
 
   Document the processing-center workflow, task statuses, pause/resume/cancel semantics, retry behavior, incremental skip rule and where task data is stored.
 
-- [ ] **Step 2: Run full verification**
+- [x] **Step 2: Run full verification**
 
   Run:
 
@@ -162,6 +162,6 @@
 
   Expected: all tests pass, compilation exits 0, and `git diff --check` reports no errors.
 
-- [ ] **Step 3: Commit documentation**
+- [x] **Step 3: Commit documentation**
 
   `git add docs/项目中文说明.md README.md && git commit -m "document ingestion workbench"`
