@@ -231,6 +231,30 @@ class KnowledgeBaseService:
     def list_deleted_documents(self, **filters):
         return self.database.list_deleted_documents(**filters)
 
+    def batch_soft_delete_documents(self, document_ids):
+        return self.database.batch_soft_delete_documents(document_ids)
+
+    def batch_restore_documents(self, document_ids):
+        return self.database.batch_restore_documents(document_ids)
+
+    def batch_purge_documents(self, document_ids):
+        return self.database.batch_purge_documents(document_ids)
+
+    def batch_add_documents_to_knowledge_base(self, document_ids, kb_id):
+        return self.database.batch_add_documents_to_knowledge_base(document_ids, kb_id)
+
+    def batch_remove_documents_from_knowledge_base(self, document_ids, kb_id):
+        return self.database.batch_remove_documents_from_knowledge_base(document_ids, kb_id)
+
+    def batch_move_documents_to_knowledge_base(self, document_ids, kb_id):
+        return self.database.batch_move_documents_to_knowledge_base(document_ids, kb_id)
+
+    def batch_set_document_favorite(self, document_ids, favorite):
+        return self.database.batch_set_document_favorite(document_ids, favorite)
+
+    def batch_set_document_tags(self, document_ids, tags):
+        return self.database.batch_set_document_tags(document_ids, tags)
+
     def reingest_document(self, doc_id, on_progress=None):
         if self.ingestion_service is None:
             raise RuntimeError("当前服务未配置重解析能力")

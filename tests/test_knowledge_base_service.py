@@ -119,6 +119,38 @@ class RecordingDatabase:
         self.calls.append(("list_deleted_documents", filters))
         return [{"id": 8}]
 
+    def batch_soft_delete_documents(self, document_ids):
+        self.calls.append(("batch_soft_delete_documents", document_ids))
+        return {"requested": len(document_ids)}
+
+    def batch_restore_documents(self, document_ids):
+        self.calls.append(("batch_restore_documents", document_ids))
+        return {"requested": len(document_ids)}
+
+    def batch_purge_documents(self, document_ids):
+        self.calls.append(("batch_purge_documents", document_ids))
+        return {"requested": len(document_ids)}
+
+    def batch_add_documents_to_knowledge_base(self, document_ids, kb_id):
+        self.calls.append(("batch_add_documents_to_knowledge_base", document_ids, kb_id))
+        return {"requested": len(document_ids)}
+
+    def batch_remove_documents_from_knowledge_base(self, document_ids, kb_id):
+        self.calls.append(("batch_remove_documents_from_knowledge_base", document_ids, kb_id))
+        return {"requested": len(document_ids)}
+
+    def batch_move_documents_to_knowledge_base(self, document_ids, kb_id):
+        self.calls.append(("batch_move_documents_to_knowledge_base", document_ids, kb_id))
+        return {"requested": len(document_ids)}
+
+    def batch_set_document_favorite(self, document_ids, favorite):
+        self.calls.append(("batch_set_document_favorite", document_ids, favorite))
+        return {"requested": len(document_ids)}
+
+    def batch_set_document_tags(self, document_ids, tags):
+        self.calls.append(("batch_set_document_tags", document_ids, tags))
+        return {"requested": len(document_ids)}
+
     def record_search_history(self, criteria, max_items=20):
         self.calls.append(("record_search_history", criteria, max_items))
         return {"criteria": criteria}
@@ -272,6 +304,32 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
                 ("soft_delete_document", 1),
                 ("restore_document", 1),
                 ("list_deleted_documents", {"status": "completed"}),
+            ],
+        )
+
+    def test_batch_document_operations_delegate_to_database(self):
+        ids = [1, 2]
+
+        self.assertEqual(self.service.batch_soft_delete_documents(ids)["requested"], 2)
+        self.assertEqual(self.service.batch_restore_documents(ids)["requested"], 2)
+        self.assertEqual(self.service.batch_purge_documents(ids)["requested"], 2)
+        self.assertEqual(self.service.batch_add_documents_to_knowledge_base(ids, 4)["requested"], 2)
+        self.assertEqual(self.service.batch_remove_documents_from_knowledge_base(ids, 4)["requested"], 2)
+        self.assertEqual(self.service.batch_move_documents_to_knowledge_base(ids, 4)["requested"], 2)
+        self.assertEqual(self.service.batch_set_document_favorite(ids, True)["requested"], 2)
+        self.assertEqual(self.service.batch_set_document_tags(ids, ["重点"])["requested"], 2)
+
+        self.assertEqual(
+            self.database.calls[-8:],
+            [
+                ("batch_soft_delete_documents", ids),
+                ("batch_restore_documents", ids),
+                ("batch_purge_documents", ids),
+                ("batch_add_documents_to_knowledge_base", ids, 4),
+                ("batch_remove_documents_from_knowledge_base", ids, 4),
+                ("batch_move_documents_to_knowledge_base", ids, 4),
+                ("batch_set_document_favorite", ids, True),
+                ("batch_set_document_tags", ids, ["重点"]),
             ],
         )
 
