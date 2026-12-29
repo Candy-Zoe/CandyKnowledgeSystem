@@ -25,12 +25,12 @@ class RecordingDatabase:
 
     def list_documents(
         self, status=None, kb_id=None, keyword=None, tag=None,
-        file_type=None, favorite_only=False, limit=None, offset=0,
+        file_type=None, favorite_only=False, limit=None, offset=0, include_deleted=False,
     ):
         self.calls.append(
             (
                 "list_documents", status, kb_id, keyword, tag,
-                file_type, favorite_only, limit, offset,
+                file_type, favorite_only, limit, offset, include_deleted,
             )
         )
         return [{"id": 1}]
@@ -106,6 +106,18 @@ class RecordingDatabase:
     def delete_document(self, doc_id):
         self.calls.append(("delete_document", doc_id))
         return True
+
+    def soft_delete_document(self, doc_id):
+        self.calls.append(("soft_delete_document", doc_id))
+        return True
+
+    def restore_document(self, doc_id):
+        self.calls.append(("restore_document", doc_id))
+        return True
+
+    def list_deleted_documents(self, **filters):
+        self.calls.append(("list_deleted_documents", filters))
+        return [{"id": 8}]
 
     def record_search_history(self, criteria, max_items=20):
         self.calls.append(("record_search_history", criteria, max_items))
@@ -247,6 +259,19 @@ class KnowledgeBaseServiceTests(unittest.TestCase):
                 ("move_document_to_knowledge_base", 1, 3),
                 ("delete_document", 1),
                 ("delete_knowledge_base", 3),
+            ],
+        )
+
+    def test_document_trash_operations_delegate_to_database(self):
+        self.assertTrue(self.service.soft_delete_document(1))
+        self.assertTrue(self.service.restore_document(1))
+        self.assertEqual(self.service.list_deleted_documents(status="completed"), [{"id": 8}])
+        self.assertEqual(
+            self.database.calls[-3:],
+            [
+                ("soft_delete_document", 1),
+                ("restore_document", 1),
+                ("list_deleted_documents", {"status": "completed"}),
             ],
         )
 

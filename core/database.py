@@ -21,6 +21,10 @@ class DatabaseManager:
             cursor.execute("ALTER TABLE documents ADD COLUMN file_mtime_ns INTEGER NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+        try:
+            cursor.execute("ALTER TABLE documents ADD COLUMN deleted_at TEXT")
+        except sqlite3.OperationalError:
+            pass
         has_default_kb = cursor.execute("SELECT COUNT(*) FROM knowledge_bases WHERE id=1").fetchone()[0]
         if not has_default_kb:
             cursor.execute("INSERT OR IGNORE INTO knowledge_bases (id, name, description) VALUES (1, '默认知识库', '默认知识库')")
@@ -829,7 +833,7 @@ class DatabaseManager:
             return []
         rows = conn.execute(
             """SELECT * FROM documents
-               WHERE file_path=? AND file_size=? AND id<>?
+               WHERE file_path=? AND file_size=? AND id<>? AND deleted_at IS NULL
                ORDER BY created_at DESC, id DESC""",
             (source["file_path"], source["file_size"], doc_id),
         ).fetchall()
@@ -848,6 +852,7 @@ class DatabaseManager:
         favorite_only=False,
         limit=None,
         offset=0,
+        include_deleted=False,
     ) -> list:
         return self._list_documents(
             status=status,
@@ -858,6 +863,7 @@ class DatabaseManager:
             favorite_only=favorite_only,
             limit=limit,
             offset=offset,
+            include_deleted=include_deleted,
         )
 
     def _list_documents(
@@ -870,10 +876,12 @@ class DatabaseManager:
         favorite_only=False,
         limit=None,
         offset=0,
+        include_deleted=False,
     ) -> list:
         conn = self.get_connection()
         where_parts = []
         params = []
+        where_parts.append("d.deleted_at IS NOT NULL" if include_deleted else "d.deleted_at IS NULL")
         if status == "empty":
             where_parts.append("d.status='completed' AND COALESCE(d.total_chunks, 0)=0")
         elif status:
@@ -939,6 +947,10 @@ class DatabaseManager:
     def list_documents_by_knowledge_base(self, kb_id: int, **filters) -> list:
         return self._list_documents(kb_id=kb_id, **filters)
 
+    def list_deleted_documents(self, **filters) -> list:
+        filters["include_deleted"] = True
+        return self._list_documents(**filters)
+
     @staticmethod
     def _pagination_sql(limit, offset) -> str:
         if limit is None and not offset:
@@ -968,10 +980,12 @@ class DatabaseManager:
         where = ""
         if kb_id:
             where = (
-                "WHERE EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
+                "WHERE d.deleted_at IS NULL AND EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
                 "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
             )
             params.append(kb_id)
+        else:
+            where = "WHERE d.deleted_at IS NULL"
         rows = conn.execute(
             f"""SELECT DISTINCT LOWER(LTRIM(d.file_type, '.')) AS file_type
                 FROM documents d
@@ -1004,6 +1018,26 @@ class DatabaseManager:
         conn.execute("DELETE FROM document_knowledge_bases WHERE document_id=?", (doc_id,))
         conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
         cursor = conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
+
+    def soft_delete_document(self, doc_id) -> bool:
+        conn = self.get_connection()
+        cursor = conn.execute(
+            "UPDATE documents SET deleted_at=? WHERE id=? AND deleted_at IS NULL",
+            (datetime.now().isoformat(), doc_id),
+        )
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
+
+    def restore_document(self, doc_id) -> bool:
+        conn = self.get_connection()
+        cursor = conn.execute(
+            "UPDATE documents SET deleted_at=NULL WHERE id=? AND deleted_at IS NOT NULL",
+            (doc_id,),
+        )
         conn.commit()
         conn.close()
         return cursor.rowcount > 0
@@ -1098,7 +1132,7 @@ class DatabaseManager:
             like_term = f"%{term}%"
             params.extend([like_term, like_term, self._escape_fts_term(term)])
 
-        where_parts = [f"({match_operator.join(term_clauses)})"]
+        where_parts = ["d.deleted_at IS NULL", f"({match_operator.join(term_clauses)})"]
         if kb_id:
             where_parts.append(
                 "EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
@@ -1245,7 +1279,7 @@ class DatabaseManager:
             like_term = f"%{term}%"
             params.extend([like_term, like_term, self._escape_fts_term(term)])
 
-        where_parts = [f"({match_operator.join(term_clauses)})"]
+        where_parts = ["d.deleted_at IS NULL", f"({match_operator.join(term_clauses)})"]
         if kb_id:
             where_parts.append(
                 "EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
@@ -1598,7 +1632,7 @@ class DatabaseManager:
                       COALESCE(SUM(d.total_chunks), 0) AS chunk_count
                FROM knowledge_bases k
                LEFT JOIN document_knowledge_bases dkb ON k.id=dkb.kb_id
-               LEFT JOIN documents d ON d.id=dkb.document_id
+               LEFT JOIN documents d ON d.id=dkb.document_id AND d.deleted_at IS NULL
                GROUP BY k.id
                ORDER BY k.created_at DESC"""
         ).fetchall()
@@ -1617,7 +1651,7 @@ class DatabaseManager:
                       COALESCE(SUM(d.total_chunks), 0) AS chunk_count
                FROM knowledge_bases k
                LEFT JOIN document_knowledge_bases dkb ON k.id=dkb.kb_id
-               LEFT JOIN documents d ON d.id=dkb.document_id
+               LEFT JOIN documents d ON d.id=dkb.document_id AND d.deleted_at IS NULL
                WHERE k.id=?
                GROUP BY k.id""",
             (kb_id,),
@@ -1637,11 +1671,11 @@ class DatabaseManager:
     def get_maintenance_report(self, kb_id=None) -> dict:
         """Return read-only data-quality metrics for all documents or one knowledge base."""
         conn = self.get_connection()
-        scope = ""
+        scope = "WHERE d.deleted_at IS NULL"
         params = []
         if kb_id is not None:
             scope = (
-                "WHERE EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
+                "WHERE d.deleted_at IS NULL AND EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
                 "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
             )
             params.append(kb_id)
@@ -1655,10 +1689,10 @@ class DatabaseManager:
             params,
         ).fetchone()
         duplicate_params = list(params)
-        duplicate_scope = ""
+        duplicate_scope = "WHERE d.deleted_at IS NULL"
         if kb_id is not None:
             duplicate_scope = (
-                "WHERE EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
+                "WHERE d.deleted_at IS NULL AND EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
                 "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
             )
         duplicate_row = conn.execute(

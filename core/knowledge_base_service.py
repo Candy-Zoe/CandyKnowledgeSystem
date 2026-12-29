@@ -36,6 +36,7 @@ class KnowledgeBaseService:
         favorite_only=False,
         limit=None,
         offset=0,
+        include_deleted=False,
     ):
         return self.database.list_documents(
             status=status,
@@ -46,6 +47,7 @@ class KnowledgeBaseService:
             favorite_only=favorite_only,
             limit=limit,
             offset=offset,
+            include_deleted=include_deleted,
         )
 
     def list_documents_by_knowledge_base(self, kb_id, **filters):
@@ -219,6 +221,15 @@ class KnowledgeBaseService:
 
     def delete_document(self, doc_id):
         return self.database.delete_document(doc_id)
+
+    def soft_delete_document(self, doc_id):
+        return self.database.soft_delete_document(doc_id)
+
+    def restore_document(self, doc_id):
+        return self.database.restore_document(doc_id)
+
+    def list_deleted_documents(self, **filters):
+        return self.database.list_deleted_documents(**filters)
 
     def reingest_document(self, doc_id, on_progress=None):
         if self.ingestion_service is None:
