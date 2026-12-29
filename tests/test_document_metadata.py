@@ -76,6 +76,117 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertIn("重复", dialog.duplicate_label.text())
         dialog.deleteLater()
 
+    def test_document_detail_dialog_loads_and_checks_current_knowledge_base_links(self):
+        class AssociationDialogService:
+            def list_knowledge_bases(self):
+                return [
+                    {"id": 1, "name": "默认知识库"},
+                    {"id": 2, "name": "研发资料"},
+                    {"id": 3, "name": "培训资料"},
+                ]
+
+            def list_document_knowledge_base_ids(self, doc_id):
+                return [1, 3]
+
+        dialog = DocumentDetailDialog(
+            {"id": 9, "original_name": "guide.md", "file_type": "md", "status": "completed"},
+            "正文",
+            service=AssociationDialogService(),
+        )
+
+        self.assertTrue(dialog.knowledge_base_checks[1].isChecked())
+        self.assertFalse(dialog.knowledge_base_checks[2].isChecked())
+        self.assertTrue(dialog.knowledge_base_checks[3].isChecked())
+        self.assertEqual(dialog.association_save_btn.text(), "保存知识库关联")
+        dialog.deleteLater()
+
+    def test_document_detail_dialog_saves_only_changed_knowledge_base_links(self):
+        class AssociationDialogService:
+            def __init__(self):
+                self.calls = []
+
+            def list_knowledge_bases(self):
+                return [{"id": 1, "name": "研发资料"}, {"id": 2, "name": "培训资料"}]
+
+            def list_document_knowledge_base_ids(self, doc_id):
+                return [1]
+
+            def add_document_to_knowledge_base(self, doc_id, kb_id):
+                self.calls.append(("add", doc_id, kb_id))
+                return True
+
+            def remove_document_from_knowledge_base(self, doc_id, kb_id):
+                self.calls.append(("remove", doc_id, kb_id))
+                return True
+
+        service = AssociationDialogService()
+        doc = {"id": 9, "original_name": "guide.md", "file_type": "md", "status": "completed"}
+        dialog = DocumentDetailDialog(doc, "正文", service=service)
+        dialog.knowledge_base_checks[1].setChecked(False)
+        dialog.knowledge_base_checks[2].setChecked(True)
+
+        with patch.object(QMessageBox, "information"):
+            dialog.save_knowledge_base_links()
+
+        self.assertEqual(service.calls, [("add", 9, 2), ("remove", 9, 1)])
+        self.assertEqual(doc["kb_names"], "培训资料")
+        dialog.deleteLater()
+
+    def test_document_detail_dialog_does_not_write_when_knowledge_base_links_are_unchanged(self):
+        class AssociationDialogService:
+            def __init__(self):
+                self.calls = []
+
+            def list_knowledge_bases(self):
+                return [{"id": 1, "name": "研发资料"}]
+
+            def list_document_knowledge_base_ids(self, doc_id):
+                return [1]
+
+            def add_document_to_knowledge_base(self, doc_id, kb_id):
+                self.calls.append(("add", doc_id, kb_id))
+
+            def remove_document_from_knowledge_base(self, doc_id, kb_id):
+                self.calls.append(("remove", doc_id, kb_id))
+
+        service = AssociationDialogService()
+        dialog = DocumentDetailDialog(
+            {"id": 9, "original_name": "guide.md", "file_type": "md", "status": "completed"},
+            "正文",
+            service=service,
+        )
+
+        with patch.object(QMessageBox, "information"):
+            dialog.save_knowledge_base_links()
+
+        self.assertEqual(service.calls, [])
+        dialog.deleteLater()
+
+    def test_document_detail_dialog_keeps_open_when_association_save_fails(self):
+        class AssociationDialogService:
+            def list_knowledge_bases(self):
+                return [{"id": 1, "name": "研发资料"}]
+
+            def list_document_knowledge_base_ids(self, doc_id):
+                return [1]
+
+            def remove_document_from_knowledge_base(self, doc_id, kb_id):
+                raise RuntimeError("关联保存失败")
+
+        dialog = DocumentDetailDialog(
+            {"id": 9, "original_name": "guide.md", "file_type": "md", "status": "completed"},
+            "正文",
+            service=AssociationDialogService(),
+        )
+        dialog.knowledge_base_checks[1].setChecked(False)
+
+        with patch.object(QMessageBox, "warning") as warning:
+            dialog.save_knowledge_base_links()
+
+        warning.assert_called_once()
+        self.assertEqual(dialog.result(), 0)
+        dialog.deleteLater()
+
     def test_documents_page_has_favorite_filter_and_metadata_columns(self):
         page = DocumentsPage()
         self.assertTrue(hasattr(page, "favorite_only"))

@@ -42,6 +42,22 @@ class DocumentDetailDialog(QDialog):
             self.duplicate_label.setText("")
         layout.addWidget(self.duplicate_label)
 
+        layout.addWidget(QLabel("知识库关联:"))
+        association_panel = QWidget()
+        association_layout = QVBoxLayout(association_panel)
+        association_layout.setContentsMargins(8, 0, 8, 0)
+        self.knowledge_base_checks = {}
+        self._knowledge_base_names = {}
+        self.original_kb_ids = set()
+        self.association_status_label = QLabel()
+        self.association_status_label.setStyleSheet("color: #6b7280; font-size: 12px;")
+        association_layout.addWidget(self.association_status_label)
+        self.association_save_btn = QPushButton("保存知识库关联")
+        self.association_save_btn.clicked.connect(self.save_knowledge_base_links)
+        association_layout.addWidget(self.association_save_btn)
+        layout.addWidget(association_panel)
+        self._load_knowledge_base_links(association_layout)
+
         metadata_row = QHBoxLayout()
         metadata_row.addWidget(QLabel("标签:"))
         self.tag_input = QLineEdit()
@@ -71,6 +87,60 @@ class DocumentDetailDialog(QDialog):
         close_btn.clicked.connect(self.close)
         layout.addWidget(self.save_btn)
         layout.addWidget(close_btn)
+
+    def _load_knowledge_base_links(self, association_layout):
+        if not self.service:
+            self.association_status_label.setText("当前未连接知识库服务")
+            self.association_save_btn.setEnabled(False)
+            return
+        try:
+            knowledge_bases = self.service.list_knowledge_bases()
+            self.original_kb_ids = {
+                int(kb_id)
+                for kb_id in self.service.list_document_knowledge_base_ids(self.doc.get("id"))
+            }
+            for kb in knowledge_bases:
+                kb_id = int(kb["id"])
+                name = str(kb.get("name") or f"知识库 {kb_id}")
+                check = QCheckBox(name)
+                check.setChecked(kb_id in self.original_kb_ids)
+                self.knowledge_base_checks[kb_id] = check
+                self._knowledge_base_names[kb_id] = name
+                association_layout.insertWidget(association_layout.count() - 2, check)
+            if knowledge_bases:
+                self.association_status_label.setText(
+                    f"已关联 {len(self.original_kb_ids)} 个知识库"
+                )
+            else:
+                self.association_status_label.setText("暂无知识库")
+        except Exception as exc:
+            self.association_status_label.setText(f"关联加载失败：{exc}")
+            self.association_save_btn.setEnabled(False)
+
+    def save_knowledge_base_links(self):
+        if not self.service:
+            return
+        current_ids = {
+            kb_id for kb_id, check in self.knowledge_base_checks.items()
+            if check.isChecked()
+        }
+        added_ids = sorted(current_ids - self.original_kb_ids)
+        removed_ids = sorted(self.original_kb_ids - current_ids)
+        try:
+            for kb_id in added_ids:
+                self.service.add_document_to_knowledge_base(self.doc["id"], kb_id)
+            for kb_id in removed_ids:
+                self.service.remove_document_from_knowledge_base(self.doc["id"], kb_id)
+            self.original_kb_ids = current_ids
+            self.doc["kb_names"] = ", ".join(
+                self._knowledge_base_names[kb_id]
+                for kb_id in sorted(current_ids)
+                if kb_id in self._knowledge_base_names
+            )
+            self.association_status_label.setText(f"已关联 {len(current_ids)} 个知识库")
+            QMessageBox.information(self, "完成", "知识库关联已保存")
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
 
     def save_metadata(self):
         if self.service:
