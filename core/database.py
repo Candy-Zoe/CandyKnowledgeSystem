@@ -993,16 +993,20 @@ class DatabaseManager:
 
     def delete_document(self, doc_id) -> bool:
         conn = self.get_connection()
+        exists = conn.execute("SELECT 1 FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if not exists:
+            conn.close()
+            return False
         conn.execute(
             "UPDATE knowledge_card_sources SET document_id=NULL, chunk_id=NULL WHERE document_id=?",
             (doc_id,),
         )
         conn.execute("DELETE FROM document_knowledge_bases WHERE document_id=?", (doc_id,))
         conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
-        conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+        cursor = conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
         conn.commit()
         conn.close()
-        return True
+        return cursor.rowcount > 0
 
     def create_chunks(self, document_id, chunks: list) -> list:
         if not chunks:
@@ -1691,6 +1695,34 @@ class DatabaseManager:
         conn.execute(
             "INSERT OR IGNORE INTO document_knowledge_bases (document_id, kb_id) VALUES (?, ?)",
             (doc_id, kb_id),
+        )
+        conn.commit()
+        conn.close()
+        return True
+
+    def remove_document_from_knowledge_base(self, doc_id: int, kb_id: int) -> bool:
+        """Remove one document-to-knowledge-base association without deleting the document."""
+        conn = self.get_connection()
+        if not conn.execute("SELECT 1 FROM documents WHERE id=?", (doc_id,)).fetchone():
+            conn.close()
+            return False
+
+        cursor = conn.execute(
+            "DELETE FROM document_knowledge_bases WHERE document_id=? AND kb_id=?",
+            (doc_id, kb_id),
+        )
+        if cursor.rowcount == 0:
+            conn.close()
+            return False
+
+        remaining = conn.execute(
+            """SELECT kb_id FROM document_knowledge_bases
+               WHERE document_id=? ORDER BY kb_id LIMIT 1""",
+            (doc_id,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE documents SET kb_id=? WHERE id=?",
+            (remaining["kb_id"] if remaining else None, doc_id),
         )
         conn.commit()
         conn.close()
