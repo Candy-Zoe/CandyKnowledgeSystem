@@ -1,14 +1,15 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QFileDialog, QListWidget, QListWidgetItem, QComboBox,
-    QProgressBar, QMessageBox, QSlider, QGroupBox, QFormLayout, QSpinBox, QCheckBox
+    QProgressBar, QMessageBox, QSlider, QGroupBox, QFormLayout, QSpinBox, QCheckBox,
+    QTableWidget, QTableWidgetItem
 )
 from PySide6.QtCore import Qt, QThread
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
-from core.service_factory import create_knowledge_base_service
+from core.service_factory import create_knowledge_base_service, create_ingestion_job_service
 from gui.workers.upload_worker import UploadWorker
 
 
@@ -19,6 +20,9 @@ class UploadPage(QWidget):
         self.worker = None
         self.thread = None
         self.service = None
+        self.job_service = None
+        self.current_job_id = None
+        self.job_items = []
         self.failed_paths = []
         self.init_ui()
 
@@ -27,14 +31,32 @@ class UploadPage(QWidget):
             self.service = create_knowledge_base_service()
         return self.service
 
+    def _get_job_service(self):
+        if self.job_service is None:
+            self.job_service = create_ingestion_job_service()
+        return self.job_service
+
     def init_ui(self):
         layout = QVBoxLayout(self)
         layout.setSpacing(16)
         layout.setContentsMargins(24, 24, 24, 24)
 
-        title = QLabel("文档上传")
+        title = QLabel("文件处理中心")
         title.setStyleSheet("font-size: 20px; font-weight: bold; color: #111827;")
         layout.addWidget(title)
+
+        history_row = QHBoxLayout()
+        history_row.addWidget(QLabel("处理任务:"))
+        self.job_history_combo = QComboBox()
+        self.job_history_combo.setMinimumWidth(320)
+        self.job_history_combo.addItem("选择历史任务", None)
+        self.job_history_combo.currentIndexChanged.connect(self.on_job_history_changed)
+        refresh_jobs_btn = QPushButton("刷新任务")
+        refresh_jobs_btn.clicked.connect(self.load_job_history)
+        history_row.addWidget(self.job_history_combo, 1)
+        history_row.addWidget(refresh_jobs_btn)
+        history_row.addStretch()
+        layout.addLayout(history_row)
 
         kb_row = QHBoxLayout()
         kb_row.addWidget(QLabel("目标知识库:"))
@@ -109,9 +131,15 @@ class UploadPage(QWidget):
         btn_row = QHBoxLayout()
         self.select_btn = QPushButton("选择文件")
         self.select_btn.clicked.connect(self.select_files)
-        self.upload_btn = QPushButton("开始上传")
+        self.upload_btn = QPushButton("创建并处理")
         self.upload_btn.clicked.connect(self.start_upload)
         self.upload_btn.setEnabled(False)
+        self.pause_btn = QPushButton("暂停")
+        self.pause_btn.clicked.connect(self.pause_upload)
+        self.pause_btn.setEnabled(False)
+        self.resume_btn = QPushButton("继续")
+        self.resume_btn.clicked.connect(self.resume_job)
+        self.resume_btn.setEnabled(False)
         self.cancel_btn = QPushButton("取消剩余任务")
         self.cancel_btn.clicked.connect(self.cancel_upload)
         self.cancel_btn.setEnabled(False)
@@ -120,6 +148,8 @@ class UploadPage(QWidget):
         self.retry_btn.setEnabled(False)
         btn_row.addWidget(self.select_btn)
         btn_row.addWidget(self.upload_btn)
+        btn_row.addWidget(self.pause_btn)
+        btn_row.addWidget(self.resume_btn)
         btn_row.addWidget(self.cancel_btn)
         btn_row.addWidget(self.retry_btn)
         btn_row.addStretch()
@@ -142,6 +172,15 @@ class UploadPage(QWidget):
         """)
         layout.addWidget(self.file_list)
 
+        self.job_table = QTableWidget()
+        self.job_table.setColumnCount(5)
+        self.job_table.setHorizontalHeaderLabels(["文件名", "状态", "进度", "结果/错误", "文档 ID"])
+        self.job_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.job_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.job_table.horizontalHeader().setStretchLastSection(True)
+        self.job_table.setMinimumHeight(180)
+        layout.addWidget(self.job_table)
+
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
         layout.addWidget(self.progress_bar)
@@ -157,6 +196,128 @@ class UploadPage(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.load_knowledge_bases()
+        self.load_job_history()
+
+    @staticmethod
+    def _job_status_text(status):
+        return {
+            "queued": "排队中",
+            "running": "处理中",
+            "paused": "已暂停",
+            "completed": "已完成",
+            "failed": "有失败项",
+            "cancelled": "已取消",
+            "interrupted": "已中断",
+        }.get(status, status or "未知")
+
+    @staticmethod
+    def _item_status_text(status):
+        return {
+            "queued": "排队中",
+            "processing": "处理中",
+            "completed": "已完成",
+            "failed": "失败",
+            "skipped": "已跳过",
+            "cancelled": "已取消",
+        }.get(status, status or "未知")
+
+    def load_job_history(self):
+        try:
+            jobs = self._get_job_service().list_jobs(limit=50)
+        except Exception:
+            jobs = []
+        self.job_history_combo.blockSignals(True)
+        self.job_history_combo.clear()
+        self.job_history_combo.addItem("选择历史任务", None)
+        for job in jobs:
+            summary = (
+                f"任务 #{job['id']} · {self._job_status_text(job.get('status'))} · "
+                f"{job.get('completed_items', 0)}/{job.get('total_items', 0)}"
+            )
+            self.job_history_combo.addItem(summary, job["id"])
+        if self.current_job_id:
+            index = self.job_history_combo.findData(self.current_job_id)
+            if index >= 0:
+                self.job_history_combo.setCurrentIndex(index)
+        self.job_history_combo.blockSignals(False)
+
+    def on_job_history_changed(self, index):
+        job_id = self.job_history_combo.itemData(index)
+        if job_id is None:
+            return
+        self.current_job_id = job_id
+        try:
+            job = self._get_job_service().get_job(job_id)
+            items = self._get_job_service().list_items(job_id)
+            self.populate_job_items(items)
+            self.update_job_summary(job)
+            self._update_job_buttons(job)
+        except Exception as exc:
+            self.status_label.setText(f"加载任务失败：{exc}")
+
+    def populate_job_items(self, items):
+        self.job_items = list(items or [])
+        self.job_table.setRowCount(len(self.job_items))
+        for row, item in enumerate(self.job_items):
+            self.job_table.setItem(row, 0, QTableWidgetItem(item.get("file_name", "")))
+            self.job_table.setItem(row, 1, QTableWidgetItem(self._item_status_text(item.get("status"))))
+            self.job_table.setItem(row, 2, QTableWidgetItem(f"{int(item.get('progress') or 0)}%"))
+            message = item.get("error_message") or item.get("message") or ""
+            self.job_table.setItem(row, 3, QTableWidgetItem(message))
+            doc_id = item.get("doc_id")
+            self.job_table.setItem(row, 4, QTableWidgetItem(str(doc_id) if doc_id else ""))
+        self.job_table.resizeColumnsToContents()
+
+    def update_job_summary(self, job):
+        if not job:
+            return
+        self.result_summary.setText(
+            "任务 #{id}：{status}，完成 {completed_items}，失败 {failed_items}，跳过 {skipped_items}，取消 {cancelled_items}，共 {total_items}".format(
+                id=job.get("id", ""),
+                status=self._job_status_text(job.get("status")),
+                completed_items=job.get("completed_items", 0),
+                failed_items=job.get("failed_items", 0),
+                skipped_items=job.get("skipped_items", 0),
+                cancelled_items=job.get("cancelled_items", 0),
+                total_items=job.get("total_items", 0),
+            )
+        )
+
+    def _update_job_buttons(self, job=None):
+        if job is None and self.current_job_id:
+            job = self._get_job_service().get_job(self.current_job_id)
+        status = job.get("status") if job else None
+        active = status in {"queued", "running"}
+        self.pause_btn.setEnabled(status == "running")
+        self.resume_btn.setEnabled(status in {"paused", "interrupted"})
+        self.cancel_btn.setEnabled(active)
+        self.retry_btn.setEnabled(bool(job and job.get("failed_items", 0)))
+
+    def _start_job_worker(self, job_id):
+        self.upload_btn.setEnabled(False)
+        self.select_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.pause_btn.setEnabled(True)
+        self.resume_btn.setEnabled(False)
+        self.retry_btn.setEnabled(False)
+        self.progress_bar.setVisible(True)
+        job = self._get_job_service().get_job(job_id) or {}
+        self.progress_bar.setMaximum(100)
+        self.progress_bar.setValue(0)
+        self.worker = UploadWorker([], job_id=job_id, job_service=self._get_job_service())
+        self.thread = QThread()
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self.on_progress)
+        self.worker.page_progress.connect(self.on_page_progress)
+        self.worker.item_status.connect(self.on_item_status)
+        self.worker.job_progress.connect(self.on_job_progress)
+        self.worker.file_done.connect(self.on_file_done)
+        self.worker.results_ready.connect(self.on_results_ready)
+        self.worker.all_done.connect(self.on_all_done)
+        self.worker.error.connect(self.on_error)
+        self.worker.all_done.connect(self.thread.quit)
+        self.thread.start()
 
     def load_knowledge_bases(self):
         self.kb_combo.clear()
@@ -229,31 +390,31 @@ class UploadPage(QWidget):
             return
 
         self._save_settings()
-
-        self.upload_btn.setEnabled(False)
-        self.select_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(True)
-        self.retry_btn.setEnabled(False)
-        self.progress_bar.setVisible(True)
-        self.progress_bar.setMaximum(len(self.file_paths) * 100)
-        self.progress_bar.setValue(0)
-
         kb_id = self.kb_combo.currentData()
+        try:
+            job = self._get_job_service().create_job(self.file_paths, kb_id=kb_id)
+            self.current_job_id = job["id"]
+            self.populate_job_items(self._get_job_service().list_items(self.current_job_id))
+            self._start_job_worker(self.current_job_id)
+            self.load_job_history()
+        except Exception as exc:
+            self.on_error(str(exc))
 
-        self.worker = UploadWorker(self.file_paths, kb_id)
-        self.thread = QThread()
-        self.worker.moveToThread(self.thread)
+    def pause_upload(self):
+        if self.worker:
+            self.worker.pause()
+            self.pause_btn.setEnabled(False)
+            self.status_label.setText("已请求暂停，当前文件完成后暂停后续任务")
 
-        self.thread.started.connect(self.worker.run)
-        self.worker.progress.connect(self.on_progress)
-        self.worker.page_progress.connect(self.on_page_progress)
-        self.worker.file_done.connect(self.on_file_done)
-        self.worker.results_ready.connect(self.on_results_ready)
-        self.worker.all_done.connect(self.on_all_done)
-        self.worker.error.connect(self.on_error)
-        self.worker.all_done.connect(self.thread.quit)
-
-        self.thread.start()
+    def resume_job(self):
+        if not self.current_job_id:
+            return
+        try:
+            if self._get_job_service().resume_job(self.current_job_id):
+                self._start_job_worker(self.current_job_id)
+                self.status_label.setText("任务继续处理中")
+        except Exception as exc:
+            self.on_error(str(exc))
 
     def cancel_upload(self):
         if self.worker:
@@ -267,6 +428,30 @@ class UploadPage(QWidget):
 
     def on_page_progress(self, info):
         self.status_label.setText(info)
+
+    def on_job_progress(self, job_id, percent, message):
+        if job_id == self.current_job_id:
+            self.progress_bar.setValue(percent)
+        if message:
+            self.status_label.setText(message)
+
+    def on_item_status(self, info):
+        item_id = info.get("item_id")
+        row = next(
+            (index for index, item in enumerate(self.job_items) if item.get("id") == item_id),
+            -1,
+        )
+        if row < 0:
+            return
+        status = info.get("status", "processing")
+        self.job_items[row].update({
+            "status": status,
+            "progress": info.get("percent", 0),
+            "message": info.get("message", ""),
+        })
+        self.job_table.item(row, 1).setText(self._item_status_text(status))
+        self.job_table.item(row, 2).setText(f"{int(info.get('percent', 0))}%")
+        self.job_table.item(row, 3).setText(info.get("message", ""))
 
     def on_file_done(self, doc_id, status, message):
         if status in ("completed", "skipped"):
@@ -284,18 +469,37 @@ class UploadPage(QWidget):
         self.result_summary.setText(
             "本轮结果：完成 {completed}，失败 {failed}，跳过 {skipped}，取消 {cancelled}".format(**summary)
         )
+        self.populate_job_items(results)
+        if self.current_job_id:
+            self.update_job_summary(self._get_job_service().get_job(self.current_job_id))
 
     def on_all_done(self):
+        job = self._get_job_service().get_job(self.current_job_id) if self.current_job_id else None
         self.upload_btn.setEnabled(True)
         self.select_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        self.retry_btn.setEnabled(bool(self.failed_paths))
         self.progress_bar.setVisible(False)
-        self.status_label.setText("导入任务结束")
-        self.file_paths = []
-        self.file_list.clear()
+        self._update_job_buttons(job)
+        if job and job.get("status") in {"paused", "interrupted"}:
+            self.status_label.setText("任务已暂停，可点击继续")
+        else:
+            self.status_label.setText("文件处理任务结束")
+            self.file_paths = []
+            self.file_list.clear()
+        self.load_job_history()
 
     def retry_failed(self):
+        if self.current_job_id:
+            try:
+                count = self._get_job_service().retry_failed_items(self.current_job_id)
+                if count:
+                    self.populate_job_items(self._get_job_service().list_items(self.current_job_id))
+                    self._start_job_worker(self.current_job_id)
+                else:
+                    self.status_label.setText("当前任务没有失败项")
+            except Exception as exc:
+                self.on_error(str(exc))
+            return
         if not self.failed_paths:
             return
         self.file_paths = list(self.failed_paths)

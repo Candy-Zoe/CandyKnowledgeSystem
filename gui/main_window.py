@@ -46,7 +46,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(sep)
 
         nav_items = [
-            ("上传文档", "upload"),
+            ("文件处理", "upload"),
             ("内容检索", "search"),
             ("文档管理", "documents"),
             ("知识库", "knowledge_bases"),
