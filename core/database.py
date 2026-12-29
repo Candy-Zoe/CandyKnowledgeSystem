@@ -440,6 +440,223 @@ class DatabaseManager:
         conn.close()
         return normalized
 
+    def create_card_folder(self, name, parent_id=None) -> int:
+        normalized = str(name or "").strip()
+        if not normalized:
+            raise ValueError("专题目录名称不能为空")
+        conn = self.get_connection()
+        row = conn.execute(
+            "SELECT id FROM card_folders WHERE name=? AND COALESCE(parent_id, 0)=COALESCE(?, 0)",
+            (normalized, parent_id),
+        ).fetchone()
+        if row:
+            conn.close()
+            return row["id"]
+        cursor = conn.execute(
+            "INSERT INTO card_folders (name, parent_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (normalized, parent_id, datetime.now().isoformat(), datetime.now().isoformat()),
+        )
+        folder_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return folder_id
+
+    def list_card_folders(self) -> list:
+        conn = self.get_connection()
+        rows = conn.execute(
+            """SELECT f.*, COUNT(c.id) AS card_count
+               FROM card_folders f
+               LEFT JOIN knowledge_cards c ON c.folder_id=f.id
+               GROUP BY f.id
+               ORDER BY f.name COLLATE NOCASE, f.id"""
+        ).fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def delete_card_folder(self, folder_id) -> bool:
+        conn = self.get_connection()
+        conn.execute("UPDATE knowledge_cards SET folder_id=NULL, updated_at=? WHERE folder_id=?", (datetime.now().isoformat(), folder_id))
+        cursor = conn.execute("DELETE FROM card_folders WHERE id=?", (folder_id,))
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def _normalize_card_title(title):
+        normalized = str(title or "").strip()
+        if not normalized:
+            raise ValueError("知识卡片标题不能为空")
+        return normalized
+
+    def create_knowledge_card(
+        self,
+        title,
+        highlight="",
+        conclusion="",
+        notes="",
+        folder_id=None,
+        is_favorite=False,
+        source=None,
+    ) -> int:
+        normalized_title = self._normalize_card_title(title)
+        now = datetime.now().isoformat()
+        conn = self.get_connection()
+        cursor = conn.execute(
+            """INSERT INTO knowledge_cards
+               (folder_id, title, highlight, conclusion, notes, is_favorite, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                folder_id,
+                normalized_title,
+                str(highlight or "").strip(),
+                str(conclusion or "").strip(),
+                str(notes or "").strip(),
+                1 if is_favorite else 0,
+                now,
+                now,
+            ),
+        )
+        card_id = cursor.lastrowid
+        if source:
+            conn.execute(
+                """INSERT INTO knowledge_card_sources
+                   (card_id, document_id, chunk_id, source_name, source_path, page_number, chunk_index, excerpt, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    card_id,
+                    source.get("document_id"),
+                    source.get("chunk_id", source.get("id")),
+                    source.get("source_name", source.get("original_name", "")),
+                    source.get("source_path", source.get("file_path", "")),
+                    source.get("page_number"),
+                    source.get("chunk_index"),
+                    source.get("excerpt", source.get("snippet", source.get("content", ""))),
+                    now,
+                ),
+            )
+        conn.commit()
+        conn.close()
+        return card_id
+
+    def get_knowledge_card(self, card_id) -> dict | None:
+        conn = self.get_connection()
+        row = conn.execute(
+            """SELECT c.*, f.name AS folder_name
+               FROM knowledge_cards c
+               LEFT JOIN card_folders f ON f.id=c.folder_id
+               WHERE c.id=?""",
+            (card_id,),
+        ).fetchone()
+        if not row:
+            conn.close()
+            return None
+        card = dict(row)
+        card["is_favorite"] = bool(card.get("is_favorite"))
+        card["sources"] = [dict(source) for source in conn.execute(
+            "SELECT * FROM knowledge_card_sources WHERE card_id=? ORDER BY id", (card_id,)
+        ).fetchall()]
+        card["related_cards"] = [dict(related) for related in conn.execute(
+            """SELECT c.id, c.title, r.relation_type
+               FROM knowledge_card_relations r
+               JOIN knowledge_cards c ON c.id=CASE WHEN r.card_id=? THEN r.related_card_id ELSE r.card_id END
+               WHERE r.card_id=? OR r.related_card_id=?
+               ORDER BY c.title COLLATE NOCASE, c.id""",
+            (card_id, card_id, card_id),
+        ).fetchall()]
+        conn.close()
+        return card
+
+    def list_knowledge_cards(self, keyword=None, folder_id=None, favorite_only=False) -> list:
+        conn = self.get_connection()
+        where = []
+        params = []
+        normalized_keyword = str(keyword or "").strip()
+        if normalized_keyword:
+            like = f"%{normalized_keyword}%"
+            where.append("(c.title LIKE ? COLLATE NOCASE OR c.highlight LIKE ? COLLATE NOCASE OR c.conclusion LIKE ? COLLATE NOCASE OR c.notes LIKE ? COLLATE NOCASE)")
+            params.extend([like, like, like, like])
+        if folder_id is not None:
+            where.append("c.folder_id=?")
+            params.append(folder_id)
+        if favorite_only:
+            where.append("c.is_favorite=1")
+        condition = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = conn.execute(
+            f"""SELECT c.*, f.name AS folder_name,
+                       (SELECT COUNT(*) FROM knowledge_card_sources s WHERE s.card_id=c.id) AS source_count,
+                       (SELECT COUNT(*) FROM knowledge_card_relations r WHERE r.card_id=c.id OR r.related_card_id=c.id) AS relation_count
+                FROM knowledge_cards c
+                LEFT JOIN card_folders f ON f.id=c.folder_id
+                {condition}
+                ORDER BY c.updated_at DESC, c.id DESC""",
+            params,
+        ).fetchall()
+        conn.close()
+        result = [dict(row) for row in rows]
+        for item in result:
+            item["is_favorite"] = bool(item.get("is_favorite"))
+        return result
+
+    def update_knowledge_card(self, card_id, **fields) -> dict | None:
+        allowed = {"title", "highlight", "conclusion", "notes", "folder_id", "is_favorite"}
+        updates = []
+        values = []
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "title":
+                value = self._normalize_card_title(value)
+            if key in {"highlight", "conclusion", "notes"}:
+                value = str(value or "").strip()
+            if key == "is_favorite":
+                value = 1 if value else 0
+            updates.append(f"{key}=?")
+            values.append(value)
+        if not updates:
+            return self.get_knowledge_card(card_id)
+        updates.append("updated_at=?")
+        values.extend([datetime.now().isoformat(), card_id])
+        conn = self.get_connection()
+        conn.execute(f"UPDATE knowledge_cards SET {', '.join(updates)} WHERE id=?", values)
+        conn.commit()
+        conn.close()
+        return self.get_knowledge_card(card_id)
+
+    def delete_knowledge_card(self, card_id) -> bool:
+        conn = self.get_connection()
+        cursor = conn.execute("DELETE FROM knowledge_cards WHERE id=?", (card_id,))
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
+
+    def add_card_relation(self, card_id, related_card_id, relation_type="related") -> bool:
+        if card_id == related_card_id:
+            raise ValueError("知识卡片不能与自身建立关联")
+        first, second = sorted((int(card_id), int(related_card_id)))
+        conn = self.get_connection()
+        if not conn.execute("SELECT 1 FROM knowledge_cards WHERE id IN (?, ?)", (first, second)).fetchall() or conn.execute(
+            "SELECT COUNT(*) AS count FROM knowledge_cards WHERE id IN (?, ?)", (first, second)
+        ).fetchone()["count"] != 2:
+            conn.close()
+            raise ValueError("关联卡片不存在")
+        conn.execute(
+            "INSERT OR IGNORE INTO knowledge_card_relations (card_id, related_card_id, relation_type, created_at) VALUES (?, ?, ?, ?)",
+            (first, second, str(relation_type or "related").strip() or "related", datetime.now().isoformat()),
+        )
+        conn.commit()
+        conn.close()
+        return True
+
+    def remove_card_relation(self, card_id, related_card_id) -> bool:
+        first, second = sorted((int(card_id), int(related_card_id)))
+        conn = self.get_connection()
+        cursor = conn.execute(
+            "DELETE FROM knowledge_card_relations WHERE card_id=? AND related_card_id=?", (first, second)
+        )
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
+
     @staticmethod
     def _serialize_search_criteria(criteria) -> str:
         return json.dumps(criteria if isinstance(criteria, dict) else {}, ensure_ascii=False, sort_keys=True)
@@ -768,6 +985,7 @@ class DatabaseManager:
     def delete_document_chunks(self, doc_id) -> bool:
         """删除文档的所有分块（保留文档记录本身）"""
         conn = self.get_connection()
+        conn.execute("UPDATE knowledge_card_sources SET chunk_id=NULL WHERE document_id=?", (doc_id,))
         conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
         conn.commit()
         conn.close()
@@ -775,6 +993,10 @@ class DatabaseManager:
 
     def delete_document(self, doc_id) -> bool:
         conn = self.get_connection()
+        conn.execute(
+            "UPDATE knowledge_card_sources SET document_id=NULL, chunk_id=NULL WHERE document_id=?",
+            (doc_id,),
+        )
         conn.execute("DELETE FROM document_knowledge_bases WHERE document_id=?", (doc_id,))
         conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
         conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
@@ -1517,6 +1739,63 @@ CREATE TABLE IF NOT EXISTS document_annotations (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS card_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    parent_id INTEGER,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(name, parent_id),
+    FOREIGN KEY (parent_id) REFERENCES card_folders(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder_id INTEGER,
+    title TEXT NOT NULL,
+    highlight TEXT DEFAULT '',
+    conclusion TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (folder_id) REFERENCES card_folders(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_card_sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id INTEGER NOT NULL,
+    document_id INTEGER,
+    chunk_id INTEGER,
+    source_name TEXT DEFAULT '',
+    source_path TEXT DEFAULT '',
+    page_number INTEGER,
+    chunk_index INTEGER,
+    excerpt TEXT DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (card_id) REFERENCES knowledge_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE SET NULL,
+    FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_card_relations (
+    card_id INTEGER NOT NULL,
+    related_card_id INTEGER NOT NULL,
+    relation_type TEXT NOT NULL DEFAULT 'related',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (card_id, related_card_id),
+    CHECK (card_id < related_card_id),
+    FOREIGN KEY (card_id) REFERENCES knowledge_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (related_card_id) REFERENCES knowledge_cards(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_card_folders_parent_id ON card_folders(parent_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_cards_folder_id ON knowledge_cards(folder_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_cards_updated_at ON knowledge_cards(updated_at);
+CREATE INDEX IF NOT EXISTS idx_card_sources_card_id ON knowledge_card_sources(card_id);
+CREATE INDEX IF NOT EXISTS idx_card_sources_document_id ON knowledge_card_sources(document_id);
+CREATE INDEX IF NOT EXISTS idx_card_relations_related_card_id ON knowledge_card_relations(related_card_id);
 
 CREATE TABLE IF NOT EXISTS search_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
