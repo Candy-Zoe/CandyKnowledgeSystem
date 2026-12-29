@@ -26,6 +26,9 @@ class FakePdfDocument:
     is_encrypted = False
     metadata = {}
 
+    def __init__(self):
+        self.closed = False
+
     def __len__(self):
         return 4
 
@@ -33,7 +36,7 @@ class FakePdfDocument:
         return FakePdfPage()
 
     def close(self):
-        pass
+        self.closed = True
 
     def load_page(self, index):
         self.loaded_page = index
@@ -146,6 +149,34 @@ class ParsePreviewOptimizationTests(unittest.TestCase):
         self.assertIn("第 2 / 4 页", dialog.page_label.text())
         self.assertIn("调用系统程序打开 PDF", dialog.system_open_btn.text())
         dialog.deleteLater()
+
+    def test_pdf_preview_closes_document_when_dialog_closes(self):
+        from gui.pages.search_page import PdfPagePreviewDialog
+
+        document = FakePdfDocument()
+        with patch("fitz.open", return_value=document):
+            dialog = PdfPagePreviewDialog("dummy.pdf", 2)
+
+        dialog.close()
+        self.assertTrue(document.closed)
+
+    def test_search_result_dialog_keeps_non_pdf_system_open_behavior(self):
+        from gui.pages.search_page import SearchResultDialog
+
+        with tempfile.NamedTemporaryFile(suffix=".txt") as handle:
+            result = {
+                "original_name": "notes.txt",
+                "file_type": "txt",
+                "file_path": handle.name,
+                "content": "普通文本",
+            }
+            dialog = SearchResultDialog(result)
+            with patch("gui.pages.search_page.QDesktopServices.openUrl", return_value=True) as open_url:
+                with patch("gui.pages.search_page.PdfPagePreviewDialog") as preview:
+                    dialog.open_original()
+            open_url.assert_called_once()
+            preview.assert_not_called()
+            dialog.deleteLater()
 
     def test_search_result_dialog_starts_pdf_preview_at_hit_page(self):
         from gui.pages.search_page import SearchResultDialog

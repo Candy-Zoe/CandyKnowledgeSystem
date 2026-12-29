@@ -21,38 +21,111 @@ class PdfPagePreviewDialog(QDialog):
 
     def __init__(self, file_path: str, page_number: int, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"PDF 原文预览 - 第 {page_number} 页")
+        self.file_path = file_path
+        self.document = None
+        self.page_count = 0
+        try:
+            self.current_page = int(page_number)
+        except (TypeError, ValueError):
+            self.current_page = 1
         self.resize(900, 800)
 
         layout = QVBoxLayout(self)
-        info = QLabel(f"{os.path.basename(file_path)}  |  第 {page_number} 页")
-        info.setStyleSheet("color: #4b5563; font-size: 13px;")
-        layout.addWidget(info)
+        self.setWindowTitle("PDF 原文预览")
+        self.info_label = QLabel(os.path.basename(file_path))
+        self.info_label.setStyleSheet("color: #4b5563; font-size: 13px;")
+        layout.addWidget(self.info_label)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        image_label = QLabel()
-        image_label.setAlignment(Qt.AlignCenter)
-        image_label.setStyleSheet("background-color: #f3f4f6;")
-        scroll.setWidget(image_label)
+        self.image_label = QLabel()
+        self.image_label.setAlignment(Qt.AlignCenter)
+        self.image_label.setStyleSheet("background-color: #f3f4f6;")
+        scroll.setWidget(self.image_label)
         layout.addWidget(scroll, 1)
 
+        navigation_row = QHBoxLayout()
+        self.previous_btn = QPushButton("上一页")
+        self.previous_btn.clicked.connect(self.go_previous)
+        self.page_label = QLabel("页码加载中")
+        self.page_label.setAlignment(Qt.AlignCenter)
+        self.page_input = QLineEdit()
+        self.page_input.setFixedWidth(64)
+        self.page_input.setAlignment(Qt.AlignCenter)
+        self.page_input.setPlaceholderText("页码")
+        self.page_input.returnPressed.connect(self.jump_to_page)
+        jump_btn = QPushButton("跳转")
+        jump_btn.clicked.connect(self.jump_to_page)
+        self.next_btn = QPushButton("下一页")
+        self.next_btn.clicked.connect(self.go_next)
+        navigation_row.addStretch()
+        navigation_row.addWidget(self.previous_btn)
+        navigation_row.addWidget(self.page_label)
+        navigation_row.addWidget(self.page_input)
+        navigation_row.addWidget(jump_btn)
+        navigation_row.addWidget(self.next_btn)
+        navigation_row.addStretch()
+        layout.addLayout(navigation_row)
+
         btn_row = QHBoxLayout()
-        open_file_btn = QPushButton("调用系统程序打开 PDF")
-        open_file_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(file_path)))
+        self.system_open_btn = QPushButton("调用系统程序打开 PDF")
+        self.system_open_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+        )
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
         btn_row.addStretch()
-        btn_row.addWidget(open_file_btn)
+        btn_row.addWidget(self.system_open_btn)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
 
         try:
             import fitz
 
-            document = fitz.open(file_path)
-            page_index = max(0, min(page_number - 1, len(document) - 1))
-            page = document.load_page(page_index)
+            self.document = fitz.open(file_path)
+            self.page_count = len(self.document)
+            if self.page_count <= 0:
+                raise ValueError("PDF 没有可预览页面")
+            self.current_page = self._clamp_page(self.current_page)
+            self._load_page(self.current_page)
+        except Exception as exc:
+            self.page_count = 0
+            self.page_label.setText("无法读取页数")
+            self.page_input.clear()
+            self.page_input.setEnabled(False)
+            self.previous_btn.setEnabled(False)
+            self.next_btn.setEnabled(False)
+            self.image_label.setText(f"PDF 页面预览失败：{exc}")
+
+    def _clamp_page(self, page_number: int) -> int:
+        if self.page_count <= 0:
+            return 1
+        return max(1, min(int(page_number), self.page_count))
+
+    def _update_navigation_state(self):
+        has_pages = self.page_count > 0
+        self.page_label.setText(
+            f"第 {self.current_page} / {self.page_count} 页" if has_pages else "无法读取页数"
+        )
+        self.page_input.setText(str(self.current_page) if has_pages else "")
+        self.page_input.setEnabled(has_pages)
+        self.previous_btn.setEnabled(has_pages and self.current_page > 1)
+        self.next_btn.setEnabled(has_pages and self.current_page < self.page_count)
+        if has_pages:
+            self.setWindowTitle(
+                f"PDF 原文预览 - 第 {self.current_page} 页 / 共 {self.page_count} 页"
+            )
+
+    def _load_page(self, page_number: int):
+        if self.document is None or self.page_count <= 0:
+            return
+
+        self.current_page = self._clamp_page(page_number)
+        self._update_navigation_state()
+        try:
+            import fitz
+
+            page = self.document.load_page(self.current_page - 1)
             pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
             image = QImage(
                 pixmap.samples,
@@ -61,10 +134,33 @@ class PdfPagePreviewDialog(QDialog):
                 pixmap.stride,
                 QImage.Format_RGB888,
             ).copy()
-            image_label.setPixmap(QPixmap.fromImage(image))
-            document.close()
+            self.image_label.setPixmap(QPixmap.fromImage(image))
         except Exception as exc:
-            image_label.setText(f"PDF 页面预览失败：{exc}")
+            self.image_label.setText(f"PDF 页面预览失败：{exc}")
+
+    def go_previous(self):
+        self._load_page(self.current_page - 1)
+
+    def go_next(self):
+        self._load_page(self.current_page + 1)
+
+    def jump_to_page(self):
+        try:
+            target_page = int(self.page_input.text().strip())
+        except (TypeError, ValueError):
+            self.page_input.setText(str(self.current_page))
+            return
+
+        if target_page < 1 or target_page > self.page_count:
+            self.page_input.setText(str(self.current_page))
+            return
+        self._load_page(target_page)
+
+    def closeEvent(self, event):
+        if self.document is not None:
+            self.document.close()
+            self.document = None
+        super().closeEvent(event)
 
 
 class SearchResultDialog(QDialog):
