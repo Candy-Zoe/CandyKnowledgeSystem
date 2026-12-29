@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtWidgets import QApplication
 
-from gui.pages.search_page import SearchPage, SearchResultDialog
+from gui.pages.search_page import DocumentSearchResultDialog, SearchPage, SearchResultDialog
 
 
 class SearchWorkbenchDatabaseTests(unittest.TestCase):
@@ -146,6 +146,7 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
 
     def test_search_page_builds_and_applies_search_criteria(self):
         page = SearchPage()
+        page.service = WorkbenchSearchService()
         page.kb_combo.addItem("研发资料", 7)
         page.file_type_combo.addItem("PDF", "pdf")
         page.keyword_input.setText("数据库 事务")
@@ -189,8 +190,24 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
         self.assertEqual(service.history_calls[0][0]["keywords"], "alpha")
         page.deleteLater()
 
+    def test_search_still_shows_results_when_history_recording_fails(self):
+        page = SearchPage()
+        service = WorkbenchSearchService()
+        service.record_search_history = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("history unavailable")
+        )
+        page.service = service
+        page.keyword_input.setText("alpha")
+
+        page.search()
+
+        self.assertEqual(len(page.results), 2)
+        self.assertIn("已加载", page.status_label.text())
+        page.deleteLater()
+
     def test_search_page_restores_saved_search(self):
         page = SearchPage()
+        page.service = WorkbenchSearchService()
         page.kb_combo.addItem("研发资料", 7)
         page.file_type_combo.addItem("PDF", "pdf")
         page.saved_searches = [{
@@ -207,7 +224,10 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
             },
         }]
 
-        page.restore_saved_search(0)
+        with patch.object(page, "search") as search:
+            page.restore_saved_search(0)
+
+        search.assert_called_once_with()
 
         self.assertEqual(page.keyword_input.text(), "数据库")
         self.assertEqual(page.mode_combo.currentData(), "any")
@@ -216,6 +236,60 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
         self.assertEqual(page.tag_input.text(), "重点")
         self.assertTrue(page.favorite_only.isChecked())
         self.assertEqual(page.sort_combo.currentData(), "filename")
+        page.deleteLater()
+
+    def test_search_page_restores_history_and_executes_search(self):
+        page = SearchPage()
+        page.service = WorkbenchSearchService()
+        page.kb_combo.addItem("研发资料", 7)
+        page.search_history = [{
+            "id": 5,
+            "criteria": {"keywords": "事务", "kb_id": 7, "file_type": "pdf"},
+        }]
+
+        with patch.object(page, "search") as search:
+            page.restore_history_search(0)
+
+        self.assertEqual(page.keyword_input.text(), "事务")
+        self.assertEqual(page.kb_combo.currentData(), 7)
+        self.assertEqual(page.file_type_combo.currentData(), "pdf")
+        search.assert_called_once_with()
+        page.deleteLater()
+
+    def test_restore_search_refreshes_file_types_for_selected_knowledge_base(self):
+        class FilteredService(WorkbenchSearchService):
+            def list_file_types(self, kb_id=None):
+                return ["pdf"] if kb_id == 7 else ["md"]
+
+        page = SearchPage()
+        page.service = FilteredService()
+        page.kb_combo.addItem("旧资料", 8)
+        page.kb_combo.addItem("研发资料", 7)
+        page.file_type_combo.addItem("MD", "md")
+        page.saved_searches = [{
+            "id": 4,
+            "name": "PDF 搜索",
+            "criteria": {"keywords": "数据库", "kb_id": 7, "file_type": "pdf"},
+        }]
+
+        with patch.object(page, "search"):
+            page.restore_saved_search(0)
+
+        self.assertEqual(page.kb_combo.currentData(), 7)
+        self.assertEqual(page.file_type_combo.currentData(), "pdf")
+        page.deleteLater()
+
+    def test_save_current_search_rejects_empty_keywords(self):
+        page = SearchPage()
+        page.service = WorkbenchSearchService()
+        with patch(
+            "gui.pages.search_page.QInputDialog.getText",
+            return_value=("空条件", True),
+        ):
+            with patch("gui.pages.search_page.QMessageBox.information") as info:
+                page.save_current_search()
+
+        info.assert_called_once()
         page.deleteLater()
 
     def test_citation_text_contains_file_page_and_content(self):
@@ -246,6 +320,36 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
         self.assertIn("notes.md", citation)
         self.assertIn("分块 3", citation)
         self.assertIn("这是第三个知识分块", citation)
+
+    def test_citation_text_falls_back_to_filename_hit_description(self):
+        citation = SearchResultDialog._citation_text({
+            "original_name": "manual.md",
+            "file_path": "C:/docs/manual.md",
+        })
+
+        self.assertIn("文件名命中：manual.md", citation)
+
+    def test_copy_citation_shows_warning_when_clipboard_fails(self):
+        result = {"original_name": "guide.pdf", "file_path": "C:/docs/guide.pdf"}
+        dialog = SearchResultDialog(result)
+        with patch("gui.pages.search_page.QApplication.clipboard") as clipboard:
+            clipboard.return_value.setText.side_effect = RuntimeError("clipboard unavailable")
+            with patch("gui.pages.search_page.QMessageBox.warning") as warning:
+                dialog.copy_citation()
+
+        warning.assert_called_once()
+        dialog.deleteLater()
+
+    def test_document_dialog_copy_citation_shows_warning_when_clipboard_fails(self):
+        result = {"original_name": "guide.pdf", "file_path": "C:/docs/guide.pdf", "chunks": []}
+        document_dialog = DocumentSearchResultDialog(result, WorkbenchSearchService())
+        with patch("gui.pages.search_page.QApplication.clipboard") as clipboard:
+            clipboard.return_value.setText.side_effect = RuntimeError("clipboard unavailable")
+            with patch("gui.pages.search_page.QMessageBox.warning") as warning:
+                document_dialog.copy_citation()
+
+        warning.assert_called_once()
+        document_dialog.deleteLater()
 
     def test_search_page_supports_extended_multi_row_selection(self):
         page = SearchPage()

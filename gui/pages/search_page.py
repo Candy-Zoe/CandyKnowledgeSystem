@@ -251,7 +251,9 @@ class SearchResultDialog(QDialog):
             location = f"分块 {int(result.get('chunk_index', 0)) + 1}"
         else:
             location = "未标注位置"
-        content = result.get("snippet") or result.get("content") or ""
+        content = result.get("snippet") or result.get("content")
+        if not content:
+            content = f"文件名命中：{result.get('original_name', '')}".rstrip("：")
         return (
             f"文件：{result.get('original_name', '')}\n"
             f"位置：{location}\n"
@@ -260,7 +262,11 @@ class SearchResultDialog(QDialog):
         )
 
     def copy_citation(self):
-        QApplication.clipboard().setText(self._citation_text(self.result))
+        try:
+            QApplication.clipboard().setText(self._citation_text(self.result))
+        except Exception as exc:
+            QMessageBox.warning(self, "复制失败", f"无法复制引用到剪贴板：{exc}")
+            return
         self.copy_citation_btn.setToolTip("引用已复制到剪贴板")
 
     def open_original(self):
@@ -436,7 +442,10 @@ class DocumentSearchResultDialog(QDialog):
 
     def copy_citation(self):
         detail = self.current_detail or self.result
-        QApplication.clipboard().setText(SearchResultDialog._citation_text(detail))
+        try:
+            QApplication.clipboard().setText(SearchResultDialog._citation_text(detail))
+        except Exception as exc:
+            QMessageBox.warning(self, "复制失败", f"无法复制引用到剪贴板：{exc}")
 
 
 class SearchPage(QWidget):
@@ -673,6 +682,7 @@ class SearchPage(QWidget):
         self.keyword_input.setText(str(criteria.get("keywords") or ""))
         self._set_combo_data(self.mode_combo, criteria.get("match_mode") or "all")
         self._set_combo_data(self.kb_combo, criteria.get("kb_id"))
+        self.load_file_types()
         self._set_combo_data(self.file_type_combo, criteria.get("file_type"))
         self.tag_input.setText(str(criteria.get("tag") or ""))
         self.favorite_only.setChecked(bool(criteria.get("favorite_only")))
@@ -723,11 +733,13 @@ class SearchPage(QWidget):
         if index < 0 or index >= len(self.search_history):
             return
         self._apply_search_criteria(self.search_history[index].get("criteria", {}))
+        self.search()
 
     def restore_saved_search(self, index: int) -> None:
         if index < 0 or index >= len(self.saved_searches):
             return
         self._apply_search_criteria(self.saved_searches[index].get("criteria", {}))
+        self.search()
 
     def _update_saved_search_actions(self, *_):
         enabled = self.saved_search_combo.currentIndex() > 0
@@ -736,10 +748,17 @@ class SearchPage(QWidget):
 
     def save_current_search(self):
         name, accepted = QInputDialog.getText(self, "保存搜索", "名称：")
-        if not accepted or not name.strip():
+        if not accepted:
+            return
+        if not name.strip():
+            QMessageBox.information(self, "提示", "请输入保存搜索的名称")
+            return
+        criteria = self._current_search_criteria()
+        if not criteria["keywords"]:
+            QMessageBox.information(self, "提示", "请输入关键词后再保存搜索")
             return
         try:
-            self._get_service().create_saved_search(name, self._current_search_criteria())
+            self._get_service().create_saved_search(name, criteria)
             self.load_saved_searches()
             self.status_label.setText(f"已保存搜索：{name.strip()}")
         except Exception as exc:
@@ -816,8 +835,12 @@ class SearchPage(QWidget):
             if reset:
                 record_history = getattr(self._get_service(), "record_search_history", None)
                 if record_history:
-                    record_history(self._current_search_criteria(), max_items=20)
-                    self.load_search_history()
+                    try:
+                        record_history(self._current_search_criteria(), max_items=20)
+                        self.load_search_history()
+                    except Exception:
+                        # 搜索历史是附加能力，持久化失败不能影响当前结果展示。
+                        pass
             self.search_meta = payload
             self.has_more_results = bool(payload.get("has_more")) or len(fetched) > self.search_page_size
             page_results = fetched[:self.search_page_size]
