@@ -1901,11 +1901,7 @@ class DatabaseManager:
         ]
         unassociated_documents = []
         for document in active_documents:
-            has_association = conn.execute(
-                "SELECT 1 FROM document_knowledge_bases WHERE document_id=? LIMIT 1",
-                (document["id"],),
-            ).fetchone()
-            if not has_association:
+            if not document.get("kb_names"):
                 unassociated_documents.append(issue_item(document))
 
         missing_source_documents = []

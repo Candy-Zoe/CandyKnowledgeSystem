@@ -118,6 +118,29 @@ class KnowledgeBaseHealthTests(unittest.TestCase):
         self.assertNotIn(remote, [item["id"] for item in report["missing_source_documents"]])
         self.assertNotIn(empty_path, [item["id"] for item in report["missing_source_documents"]])
 
+    def test_report_reuses_joined_knowledge_base_names_without_n_plus_one_queries(self):
+        for index in range(3):
+            self.db.create_document(
+                f"doc-{index}.md", f"doc-{index}.md", "md", 10,
+                str(Path(self.temp_dir.name) / f"doc-{index}.md"), self.kb_id,
+            )
+        traces = []
+        original_get_connection = self.db.get_connection
+
+        def tracked_connection():
+            connection = original_get_connection()
+            connection.set_trace_callback(traces.append)
+            return connection
+
+        self.db.get_connection = tracked_connection
+        self.db.get_maintenance_report(self.kb_id)
+
+        association_queries = [
+            sql for sql in traces
+            if "SELECT 1 FROM document_knowledge_bases WHERE document_id" in sql
+        ]
+        self.assertEqual(association_queries, [])
+
     def test_knowledge_base_page_exposes_health_check(self):
         page = KnowledgeBasesPage()
         self.assertTrue(hasattr(page, "health_btn"))
