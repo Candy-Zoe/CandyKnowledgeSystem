@@ -1557,15 +1557,9 @@ class DatabaseManager:
         return "\n\n".join([c["content"] for c in chunks])
 
     def create_knowledge_base(self, name, description="") -> int:
-        normalized_name = str(name or "").strip()
-        if not normalized_name:
-            raise ValueError("知识库名称不能为空")
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute(
-            "INSERT INTO knowledge_bases (name, description) VALUES (?, ?)",
-            (normalized_name, str(description or "").strip()),
-        )
+        cursor.execute("INSERT INTO knowledge_bases (name, description) VALUES (?, ?)", (name, description))
         kb_id = cursor.lastrowid
         conn.commit()
         conn.close()
