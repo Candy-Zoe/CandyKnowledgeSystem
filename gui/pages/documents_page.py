@@ -160,6 +160,7 @@ class DocumentsPage(QWidget):
         self.service = None
         self.reparse_thread = None
         self.reparse_worker = None
+        self._pending_external_filter = None
         self.init_ui()
 
     def _get_service(self):
@@ -320,9 +321,14 @@ class DocumentsPage(QWidget):
 
     def load_documents(self):
         try:
-            kb_id = self.kb_filter.currentData()
+            external_filter = self._pending_external_filter or {}
+            kb_id = external_filter.get("kb_id", self.kb_filter.currentData())
             filters = self._current_document_filters()
-            if self.view_filter.currentData() == "trash":
+            if external_filter.get("view") in {"normal", "trash"}:
+                view = external_filter["view"]
+            else:
+                view = self.view_filter.currentData()
+            if view == "trash":
                 if kb_id:
                     docs = self._get_service().list_deleted_documents(kb_id=kb_id, **filters)
                 else:
@@ -331,10 +337,24 @@ class DocumentsPage(QWidget):
                 docs = self._get_service().list_documents_by_knowledge_base(kb_id, **filters)
             else:
                 docs = self._get_service().list_documents(**filters)
+            external_ids = external_filter.get("document_ids")
+            if external_ids:
+                external_id_set = {int(doc_id) for doc_id in external_ids}
+                docs = [doc for doc in docs if int(doc.get("id")) in external_id_set]
+            self._pending_external_filter = None
             self.populate_table(docs)
             self._update_trash_actions()
         except Exception as e:
             print(f"加载文档失败: {e}")
+
+    def apply_external_filter(self, document_filter: dict):
+        self._pending_external_filter = dict(document_filter or {})
+        view = self._pending_external_filter.get("view")
+        if view in {"normal", "trash"}:
+            index = self.view_filter.findData(view)
+            if index >= 0:
+                self.view_filter.setCurrentIndex(index)
+        self.load_documents()
 
     def _update_trash_actions(self):
         in_trash = self.view_filter.currentData() == "trash"

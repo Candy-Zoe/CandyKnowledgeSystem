@@ -459,6 +459,23 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertTrue(information.called)
         page.deleteLater()
 
+    def test_documents_page_applies_external_health_issue_filter(self):
+        class FilterService:
+            def list_documents(self, **filters):
+                return [
+                    {"id": 1, "original_name": "one.md", "kb_names": "默认", "file_type": "md", "file_size": 1, "total_chunks": 1, "status": "failed", "tags": "", "is_favorite": False, "created_at": ""},
+                    {"id": 2, "original_name": "two.md", "kb_names": "默认", "file_type": "md", "file_size": 1, "total_chunks": 1, "status": "failed", "tags": "", "is_favorite": False, "created_at": ""},
+                ]
+
+        page = DocumentsPage()
+        page.service = FilterService()
+
+        page.apply_external_filter({"document_ids": [2], "view": "normal"})
+
+        self.assertEqual(page.table.rowCount(), 1)
+        self.assertEqual(page.table.item(0, 0).text(), "2")
+        page.deleteLater()
+
     def test_documents_page_filters_by_tag(self):
         class DocumentListService:
             def __init__(self):

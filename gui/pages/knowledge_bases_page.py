@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QTableWidget, QTableWidgetItem, QInputDialog, QMessageBox, QDialog,
-    QFormLayout, QLineEdit, QPlainTextEdit, QDialogButtonBox
+    QFormLayout, QLineEdit, QPlainTextEdit, QDialogButtonBox, QComboBox
 )
 from PySide6.QtCore import Qt
 import sys
@@ -40,6 +40,30 @@ class KnowledgeBaseEditDialog(QDialog):
             self.name_edit.setFocus()
             return
         super().accept()
+
+
+class HealthIssueDialog(QDialog):
+    def __init__(self, issue_name, documents, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"健康问题 - {issue_name}")
+        self.resize(760, 420)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"{issue_name}：{len(documents)} 个"))
+        self.table = QTableWidget()
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["ID", "文件名", "状态", "知识库", "路径"])
+        self.table.setRowCount(len(documents))
+        for row, document in enumerate(documents):
+            self.table.setItem(row, 0, QTableWidgetItem(str(document.get("id", ""))))
+            self.table.setItem(row, 1, QTableWidgetItem(str(document.get("original_name", ""))))
+            self.table.setItem(row, 2, QTableWidgetItem(str(document.get("status", ""))))
+            self.table.setItem(row, 3, QTableWidgetItem(str(document.get("kb_names", "") or "未关联")))
+            self.table.setItem(row, 4, QTableWidgetItem(str(document.get("file_path", ""))))
+        self.table.resizeColumnsToContents()
+        layout.addWidget(self.table)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn)
 
 
 class KnowledgeBasesPage(QWidget):
@@ -85,6 +109,16 @@ class KnowledgeBasesPage(QWidget):
         self.health_label = QLabel("健康检查：尚未执行")
         self.health_label.setStyleSheet("color: #4b5563; font-size: 12px;")
         layout.addWidget(self.health_label)
+
+        issue_row = QHBoxLayout()
+        issue_row.addWidget(QLabel("问题定位:"))
+        self.health_issue_combo = QComboBox()
+        self.health_issue_btn = QPushButton("查看问题文档")
+        self.health_issue_btn.clicked.connect(self.open_health_issue)
+        issue_row.addWidget(self.health_issue_combo, 1)
+        issue_row.addWidget(self.health_issue_btn)
+        layout.addLayout(issue_row)
+        self.health_issue_data = {}
 
         self.table = QTableWidget()
         self.table.setColumnCount(8)
@@ -237,15 +271,71 @@ class KnowledgeBasesPage(QWidget):
         kb_id = int(self.table.item(row, 0).text()) if row >= 0 else None
         try:
             report = self._get_service().get_maintenance_report(kb_id)
+            self._populate_health_issue_choices(report)
             scope = "当前知识库" if kb_id else "全部知识库"
             message = (
                 f"{scope}\n"
                 f"文档：{report['document_count']}（完成 {report['completed_count']}，失败 {report['failed_count']}）\n"
                 f"空分块文档：{report['empty_count']}\n"
+                f"未关联文档：{report.get('unassociated_count', 0)}\n"
+                f"缺失源文件：{len(report.get('missing_source_documents', []))}\n"
                 f"重复文件组：{report['duplicate_group_count']}\n"
+                f"回收站文档：{report.get('trash_count', 0)}\n"
                 f"分块总数：{report['chunk_count']}"
             )
             self.health_label.setText(message.replace("\n", "　"))
             QMessageBox.information(self, "知识库健康检查", message)
         except Exception as e:
             QMessageBox.warning(self, "检查失败", str(e))
+
+    def _populate_health_issue_choices(self, report):
+        issue_names = {
+            "failed_documents": "失败文档",
+            "empty_documents": "空分块文档",
+            "unassociated_documents": "未关联文档",
+            "duplicate_groups": "重复文件组",
+            "missing_source_documents": "缺失源文件",
+            "trash_documents": "回收站文档",
+        }
+        self.health_issue_data = {}
+        self.health_issue_combo.blockSignals(True)
+        self.health_issue_combo.clear()
+        for key, name in issue_names.items():
+            documents = report.get(key, []) or []
+            if key == "duplicate_groups":
+                documents = [
+                    document
+                    for group in documents
+                    for document in group.get("documents", [])
+                ]
+            self.health_issue_data[key] = documents
+            self.health_issue_combo.addItem(f"{name} ({len(documents)})", key)
+        self.health_issue_combo.blockSignals(False)
+
+    def open_health_issue(self):
+        issue_key = self.health_issue_combo.currentData()
+        documents = self.health_issue_data.get(issue_key, [])
+        if not documents:
+            QMessageBox.information(self, "提示", "当前问题类型没有可定位的文档")
+            return
+        document_ids = [document["id"] for document in documents if document.get("id") is not None]
+        host = self.window()
+        if host is not self and callable(getattr(host, "navigate_to", None)):
+            host.navigate_to(
+                "documents",
+                document_filter={
+                    "document_ids": document_ids,
+                    "view": "trash" if issue_key == "trash_documents" else "normal",
+                },
+            )
+            return
+        issue_names = {
+            "failed_documents": "失败文档",
+            "empty_documents": "空分块文档",
+            "unassociated_documents": "未关联文档",
+            "duplicate_groups": "重复文件",
+            "missing_source_documents": "缺失源文件",
+            "trash_documents": "回收站文档",
+        }
+        dialog = HealthIssueDialog(issue_names.get(issue_key, "问题文档"), documents, self)
+        dialog.exec()

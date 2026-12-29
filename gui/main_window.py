@@ -77,12 +77,15 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("就绪")
 
-    def navigate_to(self, page_id):
+    def navigate_to(self, page_id, document_filter=None):
         if page_id not in self.pages:
             self.pages[page_id] = self.create_page(page_id)
             self.stack.addWidget(self.pages[page_id])
 
-        self.stack.setCurrentWidget(self.pages[page_id])
+        page = self.pages[page_id]
+        self.stack.setCurrentWidget(page)
+        if document_filter and hasattr(page, "apply_external_filter"):
+            page.apply_external_filter(document_filter)
 
         for pid, btn in self.nav_buttons.items():
             btn.set_active(pid == page_id)
