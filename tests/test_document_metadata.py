@@ -476,6 +476,23 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertEqual(page.table.item(0, 0).text(), "2")
         page.deleteLater()
 
+    def test_documents_page_keeps_external_filter_when_switching_to_trash_view(self):
+        class TrashFilterService:
+            def list_deleted_documents(self, **filters):
+                return [
+                    {"id": 1, "original_name": "one.md", "kb_names": "默认", "file_type": "md", "file_size": 1, "total_chunks": 1, "status": "failed", "tags": "", "is_favorite": False, "created_at": ""},
+                    {"id": 2, "original_name": "two.md", "kb_names": "默认", "file_type": "md", "file_size": 1, "total_chunks": 1, "status": "failed", "tags": "", "is_favorite": False, "created_at": ""},
+                ]
+
+        page = DocumentsPage()
+        page.service = TrashFilterService()
+
+        page.apply_external_filter({"document_ids": [2], "view": "trash"})
+
+        self.assertEqual(page.table.rowCount(), 1)
+        self.assertEqual(page.table.item(0, 0).text(), "2")
+        page.deleteLater()
+
     def test_documents_page_filters_by_tag(self):
         class DocumentListService:
             def __init__(self):

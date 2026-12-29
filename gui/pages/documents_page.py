@@ -354,6 +354,10 @@ class DocumentsPage(QWidget):
             index = self.view_filter.findData(view)
             if index >= 0:
                 self.view_filter.setCurrentIndex(index)
+                # Changing the view can synchronously trigger load_documents;
+                # restore the pending filter so the explicit refresh below
+                # cannot widen the result set.
+                self._pending_external_filter = dict(document_filter or {})
         self.load_documents()
 
     def _update_trash_actions(self):
