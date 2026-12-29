@@ -6,6 +6,7 @@ from core.database import DatabaseManager
 from core.document_parser import DocumentParser
 from core.ingestion_service import IngestionService
 from core.knowledge_base_service import KnowledgeBaseService
+from core.knowledge_card_service import KnowledgeCardService
 from core.text_processor import TextProcessor
 from core.ingestion_job_service import IngestionJobService
 
@@ -45,3 +46,8 @@ def create_ingestion_job_service(settings=None, database=None):
         ingestion_service=create_ingestion_service(settings=settings, database=database),
         database=database,
     )
+
+
+def create_knowledge_card_service(db_path=None, database=None):
+    database = database or DatabaseManager(str(db_path or config.DB_PATH))
+    return KnowledgeCardService(database)

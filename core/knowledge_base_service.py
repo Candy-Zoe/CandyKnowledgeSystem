@@ -72,6 +72,12 @@ class KnowledgeBaseService:
     def set_document_note(self, doc_id, note):
         return self.database.set_document_note(doc_id, note)
 
+    def create_knowledge_card(self, title, **fields):
+        return self.database.create_knowledge_card(title, **fields)
+
+    def get_knowledge_card(self, card_id):
+        return self.database.get_knowledge_card(card_id)
+
     def record_search_history(self, criteria, max_items=20):
         return self.database.record_search_history(criteria, max_items=max_items)
 
