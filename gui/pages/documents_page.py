@@ -159,15 +159,18 @@ class DocumentsPage(QWidget):
         copy_btn.clicked.connect(self.copy_to_knowledge_base)
         move_btn = QPushButton("移动到知识库")
         move_btn.clicked.connect(self.move_to_knowledge_base)
-        delete_btn = QPushButton("🗑 删除选中")
-        delete_btn.clicked.connect(self.delete_selected)
+        self.remove_btn = QPushButton("从知识库移除")
+        self.remove_btn.clicked.connect(self.remove_from_knowledge_base)
+        self.hard_delete_btn = QPushButton("彻底删除文档")
+        self.hard_delete_btn.clicked.connect(self.hard_delete_selected)
         self.reparse_btn = QPushButton("重新解析")
         self.reparse_btn.clicked.connect(self.reparse_selected)
         btn_row.addWidget(view_btn)
         btn_row.addWidget(copy_btn)
         btn_row.addWidget(move_btn)
+        btn_row.addWidget(self.remove_btn)
         btn_row.addWidget(self.reparse_btn)
-        btn_row.addWidget(delete_btn)
+        btn_row.addWidget(self.hard_delete_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
@@ -418,13 +421,44 @@ class DocumentsPage(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "错误", str(e))
 
-    def delete_selected(self):
+    def remove_from_knowledge_base(self):
+        doc_ids = self._selected_doc_ids()
+        if not doc_ids:
+            QMessageBox.information(self, "提示", "请先选择一个或多个文档")
+            return
+
+        kb_id = self.kb_filter.currentData()
+        if kb_id is None:
+            kb_id = self._choose_knowledge_base("从知识库移除")
+        if kb_id is None:
+            return
+
+        try:
+            removed_count = 0
+            for doc_id in doc_ids:
+                if self._get_service().remove_document_from_knowledge_base(doc_id, kb_id):
+                    removed_count += 1
+            self.load_documents()
+            QMessageBox.information(
+                self,
+                "完成",
+                f"已从目标知识库移除 {removed_count} 个文档关联",
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "错误", str(e))
+
+    def hard_delete_selected(self):
         doc_ids = self._selected_doc_ids()
         if not doc_ids:
             return
         reply = QMessageBox.question(
-            self, "确认删除",
-            f"确定要删除选中的 {len(doc_ids)} 个文档吗？",
+            self,
+            "确认彻底删除",
+            (
+                f"确定要彻底删除选中的 {len(doc_ids)} 个文档吗？\n\n"
+                "这将删除原文、全部分块和所有知识库关联；已有知识卡片会保留，"
+                "但其文档来源会断开。"
+            ),
             QMessageBox.Yes | QMessageBox.No
         )
         if reply == QMessageBox.Yes:
@@ -434,3 +468,7 @@ class DocumentsPage(QWidget):
                 self.load_documents()
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))
+
+    def delete_selected(self):
+        """Keep the old callable name for integrations while using global deletion semantics."""
+        self.hard_delete_selected()

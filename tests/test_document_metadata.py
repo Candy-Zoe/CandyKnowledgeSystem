@@ -1,13 +1,14 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from core.database import DatabaseManager
 from core.knowledge_base_service import KnowledgeBaseService
 
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 from gui.pages.documents_page import DocumentDetailDialog, DocumentsPage
 
 
@@ -100,6 +101,80 @@ class DocumentMetadataTests(unittest.TestCase):
         self.assertTrue(DocumentsPage._is_reparseable({"status": "failed", "total_chunks": 0}))
         self.assertTrue(DocumentsPage._is_reparseable({"status": "completed", "total_chunks": 0}))
         self.assertFalse(DocumentsPage._is_reparseable({"status": "completed", "total_chunks": 2}))
+
+    def test_documents_page_exposes_separate_association_remove_and_global_delete_actions(self):
+        page = DocumentsPage()
+        self.assertEqual(page.remove_btn.text(), "从知识库移除")
+        self.assertEqual(page.hard_delete_btn.text(), "彻底删除文档")
+        page.deleteLater()
+
+    def test_remove_from_specific_knowledge_base_only_removes_current_association(self):
+        class AssociationService:
+            def __init__(self):
+                self.calls = []
+
+            def remove_document_from_knowledge_base(self, doc_id, kb_id):
+                self.calls.append((doc_id, kb_id))
+                return True
+
+        service = AssociationService()
+        page = DocumentsPage()
+        page.service = service
+        page.kb_filter.addItem("所有知识库", None)
+        page.kb_filter.addItem("研发资料", 7)
+        page.kb_filter.setCurrentIndex(1)
+        page._selected_doc_ids = lambda: [9]
+        page.load_documents = lambda: None
+
+        with patch.object(QMessageBox, "information"):
+            page.remove_from_knowledge_base()
+
+        self.assertEqual(service.calls, [(9, 7)])
+        page.deleteLater()
+
+    def test_remove_from_all_knowledge_bases_requires_a_target_choice(self):
+        class AssociationService:
+            def __init__(self):
+                self.calls = []
+
+            def remove_document_from_knowledge_base(self, doc_id, kb_id):
+                self.calls.append((doc_id, kb_id))
+                return True
+
+        service = AssociationService()
+        page = DocumentsPage()
+        page.service = service
+        page.kb_filter.addItem("所有知识库", None)
+        page._selected_doc_ids = lambda: [9]
+        page._choose_knowledge_base = lambda title: 8
+        page.load_documents = lambda: None
+
+        with patch.object(QMessageBox, "information"):
+            page.remove_from_knowledge_base()
+
+        self.assertEqual(service.calls, [(9, 8)])
+        page.deleteLater()
+
+    def test_global_delete_action_calls_delete_document_after_explicit_confirmation(self):
+        class DeleteService:
+            def __init__(self):
+                self.calls = []
+
+            def delete_document(self, doc_id):
+                self.calls.append(doc_id)
+                return True
+
+        service = DeleteService()
+        page = DocumentsPage()
+        page.service = service
+        page._selected_doc_ids = lambda: [9]
+        page.load_documents = lambda: None
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            page.delete_selected()
+
+        self.assertEqual(service.calls, [9])
+        page.deleteLater()
 
     def test_documents_page_filters_by_tag(self):
         class DocumentListService:
