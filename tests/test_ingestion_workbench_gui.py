@@ -11,6 +11,7 @@ from gui.workers.upload_worker import UploadWorker
 
 class FakeJobService:
     def __init__(self):
+        self.recover_calls = 0
         self.jobs = [{
             "id": 5,
             "status": "paused",
@@ -40,6 +41,10 @@ class FakeJobService:
 
     def list_jobs(self, limit=50, status=None):
         return self.jobs
+
+    def recover_interrupted_jobs(self):
+        self.recover_calls += 1
+        return 0
 
     def get_job(self, job_id):
         return next((job for job in self.jobs if job["id"] == job_id), None)
@@ -118,6 +123,15 @@ class IngestionWorkbenchGuiTests(unittest.TestCase):
 
         self.assertEqual(page.job_history_combo.currentData(), 5)
         self.assertTrue(page.resume_btn.isEnabled())
+        page.deleteLater()
+
+    def test_load_job_history_recovers_interrupted_jobs_before_listing(self):
+        page = UploadPage()
+        page.job_service = FakeJobService()
+
+        page.load_job_history()
+
+        self.assertEqual(page.job_service.recover_calls, 1)
         page.deleteLater()
 
     def test_worker_control_flags_are_safe_before_thread_starts(self):

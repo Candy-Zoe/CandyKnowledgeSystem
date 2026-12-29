@@ -223,7 +223,11 @@ class UploadPage(QWidget):
 
     def load_job_history(self):
         try:
-            jobs = self._get_job_service().list_jobs(limit=50)
+            job_service = self._get_job_service()
+            recover = getattr(job_service, "recover_interrupted_jobs", None)
+            if recover:
+                recover()
+            jobs = job_service.list_jobs(limit=50)
         except Exception:
             jobs = []
         self.job_history_combo.blockSignals(True)
