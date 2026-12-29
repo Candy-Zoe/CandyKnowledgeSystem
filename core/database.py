@@ -1855,51 +1855,97 @@ class DatabaseManager:
         }
 
     def get_maintenance_report(self, kb_id=None) -> dict:
-        """Return read-only data-quality metrics for all documents or one knowledge base."""
+        """Return read-only metrics and actionable data-quality issues."""
         conn = self.get_connection()
-        scope = "WHERE d.deleted_at IS NULL"
-        params = []
-        if kb_id is not None:
-            scope = (
-                "WHERE d.deleted_at IS NULL AND EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
-                "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
-            )
-            params.append(kb_id)
-        row = conn.execute(
-            f"""SELECT COUNT(*) AS document_count,
-                       COALESCE(SUM(CASE WHEN d.status='failed' THEN 1 ELSE 0 END), 0) AS failed_count,
-                       COALESCE(SUM(CASE WHEN d.status='completed' AND d.total_chunks=0 THEN 1 ELSE 0 END), 0) AS empty_count,
-                       COALESCE(SUM(CASE WHEN d.status='completed' THEN 1 ELSE 0 END), 0) AS completed_count,
-                       COALESCE(SUM(d.total_chunks), 0) AS chunk_count
-                FROM documents d {scope}""",
-            params,
-        ).fetchone()
-        duplicate_params = list(params)
-        duplicate_scope = "WHERE d.deleted_at IS NULL"
-        if kb_id is not None:
-            duplicate_scope = (
-                "WHERE d.deleted_at IS NULL AND EXISTS (SELECT 1 FROM document_knowledge_bases dkb "
-                "WHERE dkb.document_id=d.id AND dkb.kb_id=?)"
-            )
-        duplicate_row = conn.execute(
-            f"""SELECT COUNT(*) AS duplicate_group_count
-                FROM (
-                    SELECT d.file_path, d.file_size
-                    FROM documents d {duplicate_scope}
-                    GROUP BY d.file_path, d.file_size
-                    HAVING COUNT(*) > 1
-                )""",
-            duplicate_params,
-        ).fetchone()
+
+        def load_documents(deleted):
+            where = "d.deleted_at IS NOT NULL" if deleted else "d.deleted_at IS NULL"
+            params = []
+            if kb_id is not None:
+                where += (
+                    " AND EXISTS (SELECT 1 FROM document_knowledge_bases scoped_dkb "
+                    "WHERE scoped_dkb.document_id=d.id AND scoped_dkb.kb_id=?)"
+                )
+                params.append(kb_id)
+            rows = conn.execute(
+                f"""SELECT d.*, GROUP_CONCAT(k.name, ', ') AS kb_names
+                    FROM documents d
+                    LEFT JOIN document_knowledge_bases dkb ON d.id=dkb.document_id
+                    LEFT JOIN knowledge_bases k ON dkb.kb_id=k.id
+                    WHERE {where}
+                    GROUP BY d.id
+                    ORDER BY d.id""",
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        def issue_item(document):
+            return {
+                "id": document["id"],
+                "original_name": document.get("original_name", ""),
+                "status": document.get("status", ""),
+                "file_path": document.get("file_path", ""),
+                "kb_names": document.get("kb_names") or "",
+                "error_message": document.get("error_message") or "",
+            }
+
+        active_documents = load_documents(deleted=False)
+        trash_documents = load_documents(deleted=True)
+        failed_documents = [
+            issue_item(document) for document in active_documents
+            if document.get("status") == "failed"
+        ]
+        empty_documents = [
+            issue_item(document) for document in active_documents
+            if document.get("status") == "completed" and int(document.get("total_chunks") or 0) == 0
+        ]
+        unassociated_documents = []
+        for document in active_documents:
+            has_association = conn.execute(
+                "SELECT 1 FROM document_knowledge_bases WHERE document_id=? LIMIT 1",
+                (document["id"],),
+            ).fetchone()
+            if not has_association:
+                unassociated_documents.append(issue_item(document))
+
+        missing_source_documents = []
+        for document in active_documents:
+            source_path = str(document.get("file_path") or "").strip()
+            is_remote = "://" in source_path or source_path.startswith("\\\\")
+            if source_path and not is_remote and not os.path.isfile(source_path):
+                missing_source_documents.append(issue_item(document))
+
+        duplicate_groups = {}
+        for document in active_documents:
+            key = (document.get("file_path"), int(document.get("file_size") or 0))
+            duplicate_groups.setdefault(key, []).append(document)
+        duplicate_group_items = []
+        for (file_path, file_size), documents in duplicate_groups.items():
+            if len(documents) > 1:
+                duplicate_group_items.append({
+                    "file_path": file_path,
+                    "file_size": file_size,
+                    "document_ids": [document["id"] for document in documents],
+                    "documents": [issue_item(document) for document in documents],
+                })
+
         conn.close()
         return {
             "knowledge_base_id": kb_id,
-            "document_count": int(row["document_count"] or 0),
-            "completed_count": int(row["completed_count"] or 0),
-            "failed_count": int(row["failed_count"] or 0),
-            "empty_count": int(row["empty_count"] or 0),
-            "chunk_count": int(row["chunk_count"] or 0),
-            "duplicate_group_count": int(duplicate_row["duplicate_group_count"] or 0),
+            "document_count": len(active_documents),
+            "completed_count": sum(document.get("status") == "completed" for document in active_documents),
+            "failed_count": len(failed_documents),
+            "empty_count": len(empty_documents),
+            "chunk_count": sum(int(document.get("total_chunks") or 0) for document in active_documents),
+            "duplicate_group_count": len(duplicate_group_items),
+            "failed_documents": failed_documents,
+            "empty_documents": empty_documents,
+            "unassociated_count": len(unassociated_documents),
+            "unassociated_documents": unassociated_documents,
+            "duplicate_groups": duplicate_group_items,
+            "missing_source_documents": missing_source_documents,
+            "trash_count": len(trash_documents),
+            "trash_documents": [issue_item(document) for document in trash_documents],
         }
 
     def delete_knowledge_base(self, kb_id) -> bool:
