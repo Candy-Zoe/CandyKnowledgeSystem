@@ -166,15 +166,33 @@ class DatabaseManager:
         doc_id=None,
         message=None,
         error_message=None,
+        attempt_count=None,
     ):
+        now = datetime.now()
+        now_iso = now.isoformat()
         updates = []
         values = []
         if status is not None:
             updates.append("status=?")
             values.append(status)
+            if status == "processing":
+                updates.extend(["started_at=?", "finished_at=NULL", "duration_ms=NULL"])
+                values.append(now_iso)
             if status in {"completed", "failed", "skipped", "cancelled"}:
                 updates.append("finished_at=?")
-                values.append(datetime.now().isoformat())
+                values.append(now_iso)
+                conn = self.get_connection()
+                started_row = conn.execute(
+                    "SELECT started_at FROM ingestion_job_items WHERE id=?", (item_id,)
+                ).fetchone()
+                if started_row and started_row["started_at"]:
+                    try:
+                        started_at = datetime.fromisoformat(started_row["started_at"])
+                        updates.append("duration_ms=?")
+                        values.append(max(0, int((now - started_at).total_seconds() * 1000)))
+                    except (TypeError, ValueError):
+                        pass
+                conn.close()
         if progress is not None:
             updates.append("progress=?")
             values.append(max(0, min(100, int(progress))))
@@ -187,10 +205,13 @@ class DatabaseManager:
         if error_message is not None:
             updates.append("error_message=?")
             values.append(str(error_message))
+        if attempt_count is not None:
+            updates.append("attempt_count=?")
+            values.append(max(0, int(attempt_count)))
         if not updates:
             return
         updates.append("updated_at=?")
-        values.append(datetime.now().isoformat())
+        values.append(now_iso)
         values.append(item_id)
         conn = self.get_connection()
         conn.execute(
@@ -254,6 +275,19 @@ class DatabaseManager:
         conn.commit()
         conn.close()
         return len(job_rows)
+
+    def delete_ingestion_job(self, job_id) -> bool:
+        conn = self.get_connection()
+        row = conn.execute(
+            "SELECT status FROM ingestion_jobs WHERE id=?", (job_id,)
+        ).fetchone()
+        if not row or row["status"] not in {"completed", "failed", "cancelled"}:
+            conn.close()
+            return False
+        cursor = conn.execute("DELETE FROM ingestion_jobs WHERE id=?", (job_id,))
+        conn.commit()
+        conn.close()
+        return cursor.rowcount > 0
 
     def create_document(
         self,
@@ -547,7 +581,7 @@ class DatabaseManager:
         conn.close()
         if row and file_mtime_ns not in (None, 0):
             stored_mtime = row["file_mtime_ns"] or 0
-            if stored_mtime and stored_mtime != file_mtime_ns:
+            if not stored_mtime or stored_mtime != file_mtime_ns:
                 return None
         return dict(row) if row else None
 
@@ -1527,6 +1561,7 @@ CREATE TABLE IF NOT EXISTS ingestion_job_items (
     progress INTEGER NOT NULL DEFAULT 0,
     doc_id INTEGER,
     attempt_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
     message TEXT DEFAULT '',
     error_message TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

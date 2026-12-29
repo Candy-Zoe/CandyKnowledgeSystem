@@ -146,12 +146,20 @@ class UploadPage(QWidget):
         self.retry_btn = QPushButton("重试失败项")
         self.retry_btn.clicked.connect(self.retry_failed)
         self.retry_btn.setEnabled(False)
+        self.retry_item_btn = QPushButton("重试选中项")
+        self.retry_item_btn.clicked.connect(self.retry_selected_item)
+        self.retry_item_btn.setEnabled(False)
+        self.delete_job_btn = QPushButton("清理已结束任务")
+        self.delete_job_btn.clicked.connect(self.delete_current_job)
+        self.delete_job_btn.setEnabled(False)
         btn_row.addWidget(self.select_btn)
         btn_row.addWidget(self.upload_btn)
         btn_row.addWidget(self.pause_btn)
         btn_row.addWidget(self.resume_btn)
         btn_row.addWidget(self.cancel_btn)
         btn_row.addWidget(self.retry_btn)
+        btn_row.addWidget(self.retry_item_btn)
+        btn_row.addWidget(self.delete_job_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
@@ -173,12 +181,13 @@ class UploadPage(QWidget):
         layout.addWidget(self.file_list)
 
         self.job_table = QTableWidget()
-        self.job_table.setColumnCount(5)
-        self.job_table.setHorizontalHeaderLabels(["文件名", "状态", "进度", "结果/错误", "文档 ID"])
+        self.job_table.setColumnCount(6)
+        self.job_table.setHorizontalHeaderLabels(["文件名", "状态", "进度", "结果/错误", "耗时", "文档 ID"])
         self.job_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.job_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.job_table.horizontalHeader().setStretchLastSection(True)
         self.job_table.setMinimumHeight(180)
+        self.job_table.itemSelectionChanged.connect(self._update_retry_item_button)
         layout.addWidget(self.job_table)
 
         self.progress_bar = QProgressBar()
@@ -268,8 +277,11 @@ class UploadPage(QWidget):
             self.job_table.setItem(row, 2, QTableWidgetItem(f"{int(item.get('progress') or 0)}%"))
             message = item.get("error_message") or item.get("message") or ""
             self.job_table.setItem(row, 3, QTableWidgetItem(message))
+            duration = item.get("duration_ms")
+            duration_text = f"{int(duration)} ms" if duration is not None else ""
+            self.job_table.setItem(row, 4, QTableWidgetItem(duration_text))
             doc_id = item.get("doc_id")
-            self.job_table.setItem(row, 4, QTableWidgetItem(str(doc_id) if doc_id else ""))
+            self.job_table.setItem(row, 5, QTableWidgetItem(str(doc_id) if doc_id else ""))
         self.job_table.resizeColumnsToContents()
 
     def update_job_summary(self, job):
@@ -296,6 +308,13 @@ class UploadPage(QWidget):
         self.resume_btn.setEnabled(status in {"paused", "interrupted"})
         self.cancel_btn.setEnabled(active)
         self.retry_btn.setEnabled(bool(job and job.get("failed_items", 0)))
+        self.delete_job_btn.setEnabled(status in {"completed", "failed", "cancelled"})
+        self._update_retry_item_button()
+
+    def _update_retry_item_button(self):
+        row = self.job_table.currentRow()
+        enabled = 0 <= row < len(self.job_items) and self.job_items[row].get("status") == "failed"
+        self.retry_item_btn.setEnabled(enabled)
 
     def _start_job_worker(self, job_id):
         self.upload_btn.setEnabled(False)
@@ -321,6 +340,8 @@ class UploadPage(QWidget):
         self.worker.all_done.connect(self.on_all_done)
         self.worker.error.connect(self.on_error)
         self.worker.all_done.connect(self.thread.quit)
+        self.worker.all_done.connect(self.worker.deleteLater)
+        self.thread.finished.connect(self.thread.deleteLater)
         self.thread.start()
 
     def load_knowledge_bases(self):
@@ -513,6 +534,37 @@ class UploadPage(QWidget):
         self.upload_btn.setEnabled(True)
         self.retry_btn.setEnabled(False)
         self.start_upload()
+
+    def retry_selected_item(self):
+        row = self.job_table.currentRow()
+        if not self.current_job_id or row < 0 or row >= len(self.job_items):
+            return
+        item = self.job_items[row]
+        try:
+            if self._get_job_service().retry_item(self.current_job_id, item["id"]):
+                self.populate_job_items(self._get_job_service().list_items(self.current_job_id))
+                self._start_job_worker(self.current_job_id)
+        except Exception as exc:
+            self.on_error(str(exc))
+
+    def delete_current_job(self):
+        if not self.current_job_id:
+            return
+        job = self._get_job_service().get_job(self.current_job_id)
+        if not job or job.get("status") not in {"completed", "failed", "cancelled"}:
+            return
+        answer = QMessageBox.question(self, "清理任务", "确定清理当前已结束任务及其文件明细吗？")
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self._get_job_service().delete_finished_job(self.current_job_id)
+            self.current_job_id = None
+            self.job_items = []
+            self.job_table.setRowCount(0)
+            self.load_job_history()
+            self._update_job_buttons(None)
+        except Exception as exc:
+            self.on_error(str(exc))
 
     def on_error(self, msg):
         self.upload_btn.setEnabled(True)

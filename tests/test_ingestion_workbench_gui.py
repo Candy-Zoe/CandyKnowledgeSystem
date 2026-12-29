@@ -73,6 +73,8 @@ class IngestionWorkbenchGuiTests(unittest.TestCase):
         self.assertTrue(hasattr(page, "resume_btn"))
         self.assertTrue(hasattr(page, "cancel_btn"))
         self.assertTrue(hasattr(page, "retry_btn"))
+        self.assertTrue(hasattr(page, "retry_item_btn"))
+        self.assertTrue(hasattr(page, "delete_job_btn"))
         self.assertFalse(page.pause_btn.isEnabled())
         page.deleteLater()
 
@@ -143,6 +145,22 @@ class IngestionWorkbenchGuiTests(unittest.TestCase):
         self.assertFalse(worker._pause_requested)
         worker.cancel()
         self.assertTrue(worker._cancelled)
+
+    def test_worker_emits_all_done_when_job_service_raises(self):
+        class FailingJobService:
+            def run_job(self, *args, **kwargs):
+                raise RuntimeError("worker failure")
+
+        worker = UploadWorker([], job_id=3, job_service=FailingJobService())
+        errors = []
+        completed = []
+        worker.error.connect(errors.append)
+        worker.all_done.connect(lambda: completed.append(True))
+
+        worker.run()
+
+        self.assertEqual(errors, ["worker failure"])
+        self.assertEqual(completed, [True])
 
 
 if __name__ == "__main__":

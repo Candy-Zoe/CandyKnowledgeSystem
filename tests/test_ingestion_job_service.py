@@ -110,6 +110,59 @@ class IngestionJobServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(len(self.parser.calls), 3)
 
+    def test_retry_single_failed_item_only_requeues_selected_item(self):
+        good = self.make_file("single-good.txt")
+        broken = self.make_file("single-broken.txt")
+        self.parser.failures.add(broken)
+        job = self.service.create_job([good, broken])
+        self.service.run_job(job["id"])
+        failed_item = next(
+            item for item in self.db.list_ingestion_job_items(job["id"])
+            if item["status"] == "failed"
+        )
+
+        self.parser.failures.clear()
+        self.assertTrue(self.service.retry_item(job["id"], failed_item["id"]))
+        items = self.db.list_ingestion_job_items(job["id"])
+
+        self.assertEqual([item["status"] for item in items], ["completed", "queued"])
+        self.service.run_job(job["id"])
+        self.assertEqual(self.db.get_ingestion_job(job["id"])["status"], "completed")
+
+    def test_progress_completion_includes_document_id(self):
+        path = self.make_file("progress-id.txt")
+        job = self.service.create_job([path])
+        events = []
+
+        self.service.run_job(job["id"], on_progress=events.append)
+
+        completed = [event for event in events if event["status"] == "completed"][-1]
+        self.assertGreater(completed["doc_id"], 0)
+
+    def test_item_database_failure_converges_job_to_failed(self):
+        path = self.make_file("db-failure.txt")
+        real_db = self.db
+
+        class FailingCompletionDatabase:
+            def __getattr__(self, name):
+                return getattr(real_db, name)
+
+            def update_ingestion_job_item(self, item_id, **updates):
+                if updates.get("status") == "completed":
+                    raise RuntimeError("任务明细写入失败")
+                return real_db.update_ingestion_job_item(item_id, **updates)
+
+        job_service = IngestionJobService(
+            IngestionService(self.parser, FakeTextProcessor(), FailingCompletionDatabase()),
+            FailingCompletionDatabase(),
+        )
+        job = job_service.create_job([path])
+
+        result = job_service.run_job(job["id"])
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(self.db.list_ingestion_job_items(job["id"])[0]["status"], "failed")
+
     def test_unchanged_completed_file_is_skipped_without_reparsing(self):
         path = self.make_file("unchanged.txt")
         first_job = self.service.create_job([path])

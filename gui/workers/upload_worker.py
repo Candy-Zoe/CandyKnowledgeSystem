@@ -96,4 +96,10 @@ class UploadWorker(QObject):
 
         except Exception as e:
             log.error(f"上传任务异常: {e}")
+            try:
+                if self.job_id and self.job_service:
+                    self.job_service.set_job_failed(self.job_id, str(e))
+            except Exception:
+                pass
             self.error.emit(str(e))
+            self.all_done.emit()

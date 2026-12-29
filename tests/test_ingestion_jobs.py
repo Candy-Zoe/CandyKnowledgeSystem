@@ -75,6 +75,41 @@ class IngestionJobDatabaseTests(unittest.TestCase):
         self.assertEqual(recovered["progress"], 0)
         self.assertIn("中断", recovered["message"])
 
+    def test_processing_item_records_attempt_and_duration(self):
+        path = self.make_file("timed.txt")
+        job_id = self.db.create_ingestion_job([path])
+        item_id = self.db.list_ingestion_job_items(job_id)[0]["id"]
+
+        self.db.update_ingestion_job_item(item_id, status="processing", attempt_count=1)
+        self.db.update_ingestion_job_item(item_id, status="completed", progress=100)
+
+        item = self.db.list_ingestion_job_items(job_id)[0]
+        self.assertEqual(item["attempt_count"], 1)
+        self.assertIsNotNone(item["started_at"])
+        self.assertIsNotNone(item["finished_at"])
+        self.assertIsNotNone(item["duration_ms"])
+
+    def test_old_document_without_mtime_is_not_reused_for_incremental_import(self):
+        path = self.make_file("legacy.txt")
+        doc_id = self.db.create_document(
+            "legacy.txt", "legacy.txt", "txt", os.path.getsize(path), path
+        )
+        self.db.update_document_status(doc_id, "completed")
+
+        found = self.db.find_completed_document(path, os.path.getsize(path), 12345)
+
+        self.assertIsNone(found)
+
+    def test_delete_finished_job_only_removes_terminal_job(self):
+        path = self.make_file("delete.txt")
+        queued_id = self.db.create_ingestion_job([path])
+        done_id = self.db.create_ingestion_job([path])
+        self.db.set_ingestion_job_status(done_id, "completed")
+
+        self.assertFalse(self.db.delete_ingestion_job(queued_id))
+        self.assertTrue(self.db.delete_ingestion_job(done_id))
+        self.assertIsNone(self.db.get_ingestion_job(done_id))
+
     def test_service_delegates_job_queries(self):
         class RecordingDatabase:
             def list_ingestion_jobs(self, limit=50, status=None):

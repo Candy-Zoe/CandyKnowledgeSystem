@@ -52,17 +52,31 @@ class IngestionJobService:
         for item in items:
             if item.get("status") != "failed":
                 continue
-            self.database.update_ingestion_job_item(
-                item["id"],
-                status="queued",
-                progress=0,
-                message="等待重试",
-                error_message="",
-            )
-            count += 1
+            if self.retry_item(job_id, item["id"]):
+                count += 1
         if count:
             self.database.set_ingestion_job_status(job_id, "queued")
         return count
+
+    def retry_item(self, job_id, item_id) -> bool:
+        item = next((item for item in self.list_items(job_id) if item["id"] == item_id), None)
+        if not item or item.get("status") != "failed":
+            return False
+        self.database.update_ingestion_job_item(
+            item_id,
+            status="queued",
+            progress=0,
+            message="等待重试",
+            error_message="",
+        )
+        self.database.set_ingestion_job_status(job_id, "queued")
+        return True
+
+    def delete_finished_job(self, job_id) -> bool:
+        return self.database.delete_ingestion_job(job_id)
+
+    def set_job_failed(self, job_id, message):
+        self.database.set_ingestion_job_status(job_id, "failed", message)
 
     def run_job(
         self,
@@ -94,7 +108,30 @@ class IngestionJobService:
                 self.database.set_ingestion_job_status(job_id, "paused")
                 break
 
-            self._process_item(job, item, index, on_progress)
+            try:
+                self._process_item(job, item, index, on_progress)
+            except Exception as exc:
+                message = str(exc)
+                try:
+                    self.database.update_ingestion_job_item(
+                        item["id"],
+                        status="failed",
+                        progress=100,
+                        message=message,
+                        error_message=message,
+                    )
+                except Exception:
+                    self.database.set_ingestion_job_status(job_id, "failed", message)
+                self._notify(
+                    on_progress,
+                    job["id"],
+                    item["id"],
+                    index,
+                    100,
+                    message,
+                    "failed",
+                    doc_id=item.get("doc_id"),
+                )
 
         current_items = self.list_items(job_id)
         if self.get_job(job_id).get("status") == "paused":
@@ -124,13 +161,23 @@ class IngestionJobService:
                     message="文件未变化，已跳过解析",
                     error_message="",
                 )
-                self._notify(on_progress, job["id"], item["id"], file_index, 100, "文件未变化，已跳过解析", "skipped")
+                self._notify(
+                    on_progress,
+                    job["id"],
+                    item["id"],
+                    file_index,
+                    100,
+                    "文件未变化，已跳过解析",
+                    "skipped",
+                    doc_id=existing.get("id"),
+                )
                 return
         except OSError:
             pass
 
         self.database.update_ingestion_job_item(
             item["id"], status="processing", progress=0, message="准备解析", error_message=""
+            , attempt_count=int(item.get("attempt_count") or 0) + 1
         )
         try:
             result = self.ingestion_service.ingest_file(
@@ -144,6 +191,7 @@ class IngestionJobService:
                     info.get("percent", 0),
                     info.get("message", ""),
                     "processing",
+                    doc_id=item.get("doc_id"),
                 ),
                 file_index=file_index,
             )
@@ -164,7 +212,16 @@ class IngestionJobService:
             message=message,
             error_message=message if status == "failed" else "",
         )
-        self._notify(on_progress, job["id"], item["id"], file_index, 100, message, status)
+        self._notify(
+            on_progress,
+            job["id"],
+            item["id"],
+            file_index,
+            100,
+            message,
+            status,
+            doc_id=result.get("doc_id") or item.get("doc_id"),
+        )
 
     def _find_unchanged_document(self, file_path, file_size, file_mtime_ns):
         finder = getattr(self.database, "find_completed_document", None)
@@ -183,7 +240,7 @@ class IngestionJobService:
                 )
 
     @staticmethod
-    def _notify(callback, job_id, item_id, file_index, percent, message, status):
+    def _notify(callback, job_id, item_id, file_index, percent, message, status, doc_id=None):
         if callback:
             callback({
                 "job_id": job_id,
@@ -192,4 +249,5 @@ class IngestionJobService:
                 "percent": percent,
                 "message": message,
                 "status": status,
+                "doc_id": doc_id or 0,
             })
