@@ -1042,6 +1042,192 @@ class DatabaseManager:
         conn.close()
         return cursor.rowcount > 0
 
+    @staticmethod
+    def _normalize_batch_document_ids(document_ids):
+        normalized = []
+        seen = set()
+        for document_id in document_ids or []:
+            try:
+                value = int(document_id)
+            except (TypeError, ValueError):
+                continue
+            if value not in seen:
+                normalized.append(value)
+                seen.add(value)
+        return normalized
+
+    @classmethod
+    def _batch_result(cls, document_ids):
+        return {
+            "requested": len(document_ids),
+            "succeeded": 0,
+            "skipped": 0,
+            "failed": 0,
+            "errors": [],
+        }
+
+    def _run_document_batch(self, document_ids, handler):
+        normalized_ids = self._normalize_batch_document_ids(document_ids)
+        result = self._batch_result(normalized_ids)
+        if not normalized_ids:
+            return result
+        conn = self.get_connection()
+        try:
+            conn.execute("BEGIN")
+            for doc_id in normalized_ids:
+                row = conn.execute(
+                    "SELECT id, deleted_at FROM documents WHERE id=?", (doc_id,)
+                ).fetchone()
+                if not row:
+                    result["skipped"] += 1
+                    continue
+                outcome = handler(conn, row)
+                if outcome == "skipped":
+                    result["skipped"] += 1
+                else:
+                    result["succeeded"] += 1
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            result["succeeded"] = 0
+            result["skipped"] = 0
+            result["failed"] = result["requested"]
+            result["errors"] = [str(exc)]
+        finally:
+            conn.close()
+        return result
+
+    @staticmethod
+    def _sync_primary_knowledge_base(conn, doc_id):
+        remaining = conn.execute(
+            "SELECT kb_id FROM document_knowledge_bases WHERE document_id=? ORDER BY kb_id LIMIT 1",
+            (doc_id,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE documents SET kb_id=? WHERE id=?",
+            (remaining["kb_id"] if remaining else None, doc_id),
+        )
+
+    @staticmethod
+    def _ensure_knowledge_base_exists(conn, kb_id):
+        if not conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone():
+            raise ValueError("目标知识库不存在")
+
+    def batch_soft_delete_documents(self, document_ids) -> dict:
+        def soft_delete(conn, row):
+            if row["deleted_at"] is not None:
+                return "skipped"
+            conn.execute(
+                "UPDATE documents SET deleted_at=?, updated_at=? WHERE id=?",
+                (datetime.now().isoformat(), datetime.now().isoformat(), row["id"]),
+            )
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, soft_delete)
+
+    def batch_restore_documents(self, document_ids) -> dict:
+        def restore(conn, row):
+            if row["deleted_at"] is None:
+                return "skipped"
+            conn.execute(
+                "UPDATE documents SET deleted_at=NULL, updated_at=? WHERE id=?",
+                (datetime.now().isoformat(), row["id"]),
+            )
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, restore)
+
+    def batch_purge_documents(self, document_ids) -> dict:
+        def purge(conn, row):
+            doc_id = row["id"]
+            conn.execute(
+                "UPDATE knowledge_card_sources SET document_id=NULL, chunk_id=NULL WHERE document_id=?",
+                (doc_id,),
+            )
+            conn.execute("DELETE FROM document_knowledge_bases WHERE document_id=?", (doc_id,))
+            conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
+            conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, purge)
+
+    def batch_add_documents_to_knowledge_base(self, document_ids, kb_id) -> dict:
+        def add(conn, row):
+            self._ensure_knowledge_base_exists(conn, kb_id)
+            existing = conn.execute(
+                "SELECT 1 FROM document_knowledge_bases WHERE document_id=? AND kb_id=?",
+                (row["id"], kb_id),
+            ).fetchone()
+            if existing:
+                return "skipped"
+            conn.execute(
+                "INSERT INTO document_knowledge_bases (document_id, kb_id) VALUES (?, ?)",
+                (row["id"], kb_id),
+            )
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, add)
+
+    def batch_remove_documents_from_knowledge_base(self, document_ids, kb_id) -> dict:
+        def remove(conn, row):
+            self._ensure_knowledge_base_exists(conn, kb_id)
+            cursor = conn.execute(
+                "DELETE FROM document_knowledge_bases WHERE document_id=? AND kb_id=?",
+                (row["id"], kb_id),
+            )
+            if cursor.rowcount == 0:
+                return "skipped"
+            self._sync_primary_knowledge_base(conn, row["id"])
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, remove)
+
+    def batch_move_documents_to_knowledge_base(self, document_ids, kb_id) -> dict:
+        def move(conn, row):
+            self._ensure_knowledge_base_exists(conn, kb_id)
+            current = conn.execute(
+                "SELECT kb_id FROM document_knowledge_bases WHERE document_id=? ORDER BY kb_id",
+                (row["id"],),
+            ).fetchall()
+            if len(current) == 1 and current[0]["kb_id"] == kb_id:
+                return "skipped"
+            conn.execute("DELETE FROM document_knowledge_bases WHERE document_id=?", (row["id"],))
+            conn.execute(
+                "INSERT INTO document_knowledge_bases (document_id, kb_id) VALUES (?, ?)",
+                (row["id"], kb_id),
+            )
+            conn.execute("UPDATE documents SET kb_id=?, updated_at=? WHERE id=?", (kb_id, datetime.now().isoformat(), row["id"]))
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, move)
+
+    def batch_set_document_favorite(self, document_ids, favorite) -> dict:
+        def set_favorite(conn, row):
+            now = datetime.now().isoformat()
+            conn.execute(
+                """INSERT INTO document_annotations (document_id, is_favorite, note, updated_at)
+                   VALUES (?, ?, '', ?)
+                   ON CONFLICT(document_id) DO UPDATE SET is_favorite=excluded.is_favorite, updated_at=excluded.updated_at""",
+                (row["id"], 1 if favorite else 0, now),
+            )
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, set_favorite)
+
+    def batch_set_document_tags(self, document_ids, tags) -> dict:
+        normalized = sorted({str(tag).strip() for tag in (tags or []) if str(tag).strip()})
+
+        def set_tags(conn, row):
+            doc_id = row["id"]
+            conn.execute("DELETE FROM document_tags WHERE document_id=?", (doc_id,))
+            conn.executemany(
+                "INSERT INTO document_tags (document_id, tag) VALUES (?, ?)",
+                [(doc_id, tag) for tag in normalized],
+            )
+            return "succeeded"
+
+        return self._run_document_batch(document_ids, set_tags)
+
     def create_chunks(self, document_id, chunks: list) -> list:
         if not chunks:
             return []
