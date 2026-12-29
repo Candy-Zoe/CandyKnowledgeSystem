@@ -2,6 +2,7 @@ import re
 import json
 import sqlite3
 import time
+import os
 from datetime import datetime
 
 
@@ -40,6 +41,215 @@ class DatabaseManager:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
+
+    @staticmethod
+    def _job_file_metadata(file_path):
+        path = os.path.abspath(str(file_path))
+        try:
+            stat = os.stat(path)
+            file_size = stat.st_size
+            file_mtime_ns = stat.st_mtime_ns
+        except OSError:
+            file_size = 0
+            file_mtime_ns = 0
+        suffix = os.path.splitext(path)[1].lower().lstrip(".")
+        return {
+            "file_path": path,
+            "file_name": os.path.basename(path),
+            "file_type": suffix,
+            "file_size": file_size,
+            "file_mtime_ns": file_mtime_ns,
+        }
+
+    def create_ingestion_job(self, file_paths, kb_id=None) -> int:
+        unique_files = []
+        seen_paths = set()
+        for file_path in file_paths or []:
+            metadata = self._job_file_metadata(file_path)
+            key = os.path.normcase(metadata["file_path"])
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            unique_files.append(metadata)
+
+        now = datetime.now().isoformat()
+        conn = self.get_connection()
+        cursor = conn.execute(
+            """INSERT INTO ingestion_jobs
+               (kb_id, status, total_items, created_at, updated_at)
+               VALUES (?, 'queued', ?, ?, ?)""",
+            (kb_id, len(unique_files), now, now),
+        )
+        job_id = cursor.lastrowid
+        conn.executemany(
+            """INSERT INTO ingestion_job_items
+               (job_id, file_path, file_name, file_type, file_size, file_mtime_ns,
+                status, progress, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)""",
+            [
+                (
+                    job_id,
+                    item["file_path"],
+                    item["file_name"],
+                    item["file_type"],
+                    item["file_size"],
+                    item["file_mtime_ns"],
+                    now,
+                    now,
+                )
+                for item in unique_files
+            ],
+        )
+        conn.commit()
+        conn.close()
+        return job_id
+
+    def get_ingestion_job(self, job_id) -> dict | None:
+        conn = self.get_connection()
+        row = conn.execute(
+            "SELECT * FROM ingestion_jobs WHERE id=?", (job_id,)
+        ).fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    def list_ingestion_jobs(self, limit=50, status=None) -> list:
+        conn = self.get_connection()
+        if status:
+            rows = conn.execute(
+                """SELECT * FROM ingestion_jobs
+                   WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (status, max(1, int(limit))),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT * FROM ingestion_jobs
+                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (max(1, int(limit)),),
+            ).fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def list_ingestion_job_items(self, job_id) -> list:
+        conn = self.get_connection()
+        rows = conn.execute(
+            """SELECT * FROM ingestion_job_items
+               WHERE job_id=? ORDER BY id""",
+            (job_id,),
+        ).fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def set_ingestion_job_status(self, job_id, status, error_message=None):
+        now = datetime.now().isoformat()
+        terminal = status in {"completed", "failed", "cancelled"}
+        conn = self.get_connection()
+        conn.execute(
+            """UPDATE ingestion_jobs
+               SET status=?, error_message=?, updated_at=?,
+                   started_at=CASE WHEN ?='running' AND started_at IS NULL THEN ? ELSE started_at END,
+                   finished_at=CASE WHEN ? THEN ? ELSE finished_at END
+               WHERE id=?""",
+            (status, error_message, now, status, now, terminal, now if terminal else None, job_id),
+        )
+        conn.commit()
+        conn.close()
+
+    def update_ingestion_job_item(
+        self,
+        item_id,
+        status=None,
+        progress=None,
+        doc_id=None,
+        message=None,
+        error_message=None,
+    ):
+        updates = []
+        values = []
+        if status is not None:
+            updates.append("status=?")
+            values.append(status)
+            if status in {"completed", "failed", "skipped", "cancelled"}:
+                updates.append("finished_at=?")
+                values.append(datetime.now().isoformat())
+        if progress is not None:
+            updates.append("progress=?")
+            values.append(max(0, min(100, int(progress))))
+        if doc_id is not None:
+            updates.append("doc_id=?")
+            values.append(doc_id)
+        if message is not None:
+            updates.append("message=?")
+            values.append(str(message))
+        if error_message is not None:
+            updates.append("error_message=?")
+            values.append(str(error_message))
+        if not updates:
+            return
+        updates.append("updated_at=?")
+        values.append(datetime.now().isoformat())
+        values.append(item_id)
+        conn = self.get_connection()
+        conn.execute(
+            f"UPDATE ingestion_job_items SET {', '.join(updates)} WHERE id=?",
+            values,
+        )
+        job_row = conn.execute(
+            "SELECT job_id FROM ingestion_job_items WHERE id=?", (item_id,)
+        ).fetchone()
+        if job_row:
+            self._recalculate_ingestion_job(conn, job_row["job_id"])
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def _recalculate_ingestion_job(conn, job_id):
+        row = conn.execute(
+            """SELECT
+                   COUNT(*) AS total_items,
+                   SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed_items,
+                   SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed_items,
+                   SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped_items,
+                   SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled_items,
+                   MAX(CASE WHEN status='processing' THEN id ELSE NULL END) AS current_item_id
+               FROM ingestion_job_items WHERE job_id=?""",
+            (job_id,),
+        ).fetchone()
+        conn.execute(
+            """UPDATE ingestion_jobs SET total_items=?, completed_items=?, failed_items=?,
+               skipped_items=?, cancelled_items=?, current_item_id=?, updated_at=? WHERE id=?""",
+            (
+                row["total_items"] or 0,
+                row["completed_items"] or 0,
+                row["failed_items"] or 0,
+                row["skipped_items"] or 0,
+                row["cancelled_items"] or 0,
+                row["current_item_id"],
+                datetime.now().isoformat(),
+                job_id,
+            ),
+        )
+
+    def recover_interrupted_jobs(self) -> int:
+        now = datetime.now().isoformat()
+        conn = self.get_connection()
+        job_rows = conn.execute(
+            "SELECT id FROM ingestion_jobs WHERE status='running'"
+        ).fetchall()
+        for row in job_rows:
+            conn.execute(
+                """UPDATE ingestion_jobs SET status='interrupted', error_message=?,
+                   current_item_id=NULL, updated_at=?, finished_at=? WHERE id=?""",
+                ("应用关闭时任务中断", now, now, row["id"]),
+            )
+            conn.execute(
+                """UPDATE ingestion_job_items
+                   SET status='queued', progress=0, message=?, updated_at=?
+                   WHERE job_id=? AND status='processing'""",
+                ("应用上次运行中断，等待继续处理", now, row["id"]),
+            )
+        conn.commit()
+        conn.close()
+        return len(job_rows)
 
     def create_document(self, filename, original_name, file_type, file_size, file_path, kb_id=None) -> int:
         conn = self.get_connection()
@@ -1268,6 +1478,48 @@ CREATE TABLE IF NOT EXISTS saved_searches (
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ingestion_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kb_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'queued',
+    total_items INTEGER NOT NULL DEFAULT 0,
+    completed_items INTEGER NOT NULL DEFAULT 0,
+    failed_items INTEGER NOT NULL DEFAULT 0,
+    skipped_items INTEGER NOT NULL DEFAULT 0,
+    cancelled_items INTEGER NOT NULL DEFAULT 0,
+    current_item_id INTEGER,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMP,
+    finished_at TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    error_message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ingestion_job_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    file_type TEXT DEFAULT '',
+    file_size INTEGER NOT NULL DEFAULT 0,
+    file_mtime_ns INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'queued',
+    progress INTEGER NOT NULL DEFAULT 0,
+    doc_id INTEGER,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    message TEXT DEFAULT '',
+    error_message TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMP,
+    finished_at TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (job_id) REFERENCES ingestion_jobs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_status ON ingestion_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_ingestion_job_items_job_id ON ingestion_job_items(job_id);
+CREATE INDEX IF NOT EXISTS idx_ingestion_job_items_status ON ingestion_job_items(status);
 
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

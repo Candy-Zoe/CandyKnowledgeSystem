@@ -93,6 +93,27 @@ class KnowledgeBaseService:
     def delete_saved_search(self, saved_id):
         return self.database.delete_saved_search(saved_id)
 
+    def create_ingestion_job(self, file_paths, kb_id=None):
+        return self.database.create_ingestion_job(file_paths, kb_id=kb_id)
+
+    def get_ingestion_job(self, job_id):
+        return self.database.get_ingestion_job(job_id)
+
+    def list_ingestion_jobs(self, limit=50, status=None):
+        return self.database.list_ingestion_jobs(limit=limit, status=status)
+
+    def list_ingestion_job_items(self, job_id):
+        return self.database.list_ingestion_job_items(job_id)
+
+    def set_ingestion_job_status(self, job_id, status, error_message=None):
+        return self.database.set_ingestion_job_status(job_id, status, error_message)
+
+    def update_ingestion_job_item(self, item_id, **updates):
+        return self.database.update_ingestion_job_item(item_id, **updates)
+
+    def recover_interrupted_jobs(self):
+        return self.database.recover_interrupted_jobs()
+
     def search_content(
         self,
         keywords,
