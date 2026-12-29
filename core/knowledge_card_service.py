@@ -44,17 +44,20 @@ class KnowledgeCardService:
         is_favorite=False,
     ):
         result = result if isinstance(result, dict) else {}
-        excerpt = result.get("snippet") or result.get("content") or ""
+        chunks = result.get("chunks") if isinstance(result.get("chunks"), list) else []
+        primary_chunk = chunks[0] if chunks else {}
+        excerpt = result.get("snippet") or primary_chunk.get("snippet") or result.get("content") or primary_chunk.get("content") or ""
         default_title = result.get("original_name") or result.get("source_name")
         if not default_title:
             default_title = next((line.strip() for line in str(excerpt).splitlines() if line.strip()), "未命名知识卡片")
+        matched_pages = result.get("matched_pages") if isinstance(result.get("matched_pages"), list) else []
         source = {
             "document_id": result.get("document_id"),
-            "chunk_id": result.get("id", result.get("chunk_id")),
+            "chunk_id": result.get("id", result.get("chunk_id", primary_chunk.get("id"))),
             "source_name": result.get("original_name", result.get("source_name", "")),
             "source_path": result.get("file_path", result.get("source_path", "")),
-            "page_number": result.get("page_number"),
-            "chunk_index": result.get("chunk_index"),
+            "page_number": result.get("page_number") or (matched_pages[0] if matched_pages else primary_chunk.get("page_number")),
+            "chunk_index": result.get("chunk_index", primary_chunk.get("chunk_index")),
             "excerpt": excerpt,
         }
         return self.create_card(

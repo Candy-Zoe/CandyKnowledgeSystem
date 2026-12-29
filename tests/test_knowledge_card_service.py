@@ -38,6 +38,28 @@ class KnowledgeCardServiceTests(unittest.TestCase):
         self.assertEqual(card["sources"][0]["chunk_id"], 20)
         self.assertEqual(card["sources"][0]["page_number"], 4)
 
+    def test_aggregated_search_result_keeps_first_matched_page_and_chunk(self):
+        result = {
+            "original_name": "guide.pdf",
+            "file_path": "/docs/guide.pdf",
+            "document_id": 10,
+            "matched_pages": [7],
+            "snippet": "聚合命中片段",
+            "chunks": [{
+                "id": 20,
+                "chunk_index": 5,
+                "page_number": 7,
+                "snippet": "聚合命中片段",
+            }],
+        }
+
+        card_id = self.service.create_card_from_search_result(result, title="聚合卡片")
+        source = self.service.get_card(card_id)["sources"][0]
+
+        self.assertEqual(source["chunk_id"], 20)
+        self.assertEqual(source["chunk_index"], 5)
+        self.assertEqual(source["page_number"], 7)
+
     def test_card_markdown_contains_content_sources_and_related_titles(self):
         folder_id = self.service.create_folder("数据库")
         first = self.service.create_card(
