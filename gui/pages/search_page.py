@@ -1,7 +1,8 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QLineEdit, QComboBox, QTableWidget, QTableWidgetItem, QCheckBox,
-    QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea, QFileDialog
+    QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea, QFileDialog,
+    QInputDialog
 )
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
@@ -416,6 +417,8 @@ class SearchPage(QWidget):
         self.search_page_size = 50
         self.has_more_results = False
         self.search_meta = {}
+        self.search_history = []
+        self.saved_searches = []
         self.init_ui()
 
     def _get_service(self):
@@ -472,6 +475,40 @@ class SearchPage(QWidget):
         search_row.addWidget(self.sort_combo)
         search_row.addWidget(search_btn)
         layout.addLayout(search_row)
+
+        workbench_row = QHBoxLayout()
+        self.history_combo = QComboBox()
+        self.history_combo.setMinimumWidth(180)
+        self.history_combo.addItem("最近搜索", None)
+        self.history_combo.activated.connect(
+            lambda index: self.restore_history_search(index - 1)
+        )
+        self.saved_search_combo = QComboBox()
+        self.saved_search_combo.setMinimumWidth(180)
+        self.saved_search_combo.addItem("保存的搜索", None)
+        self.saved_search_combo.activated.connect(
+            lambda index: self.restore_saved_search(index - 1)
+        )
+        self.saved_search_combo.currentIndexChanged.connect(
+            self._update_saved_search_actions
+        )
+        self.save_search_btn = QPushButton("保存当前搜索")
+        self.save_search_btn.clicked.connect(self.save_current_search)
+        self.rename_saved_btn = QPushButton("重命名")
+        self.rename_saved_btn.clicked.connect(self.rename_saved_search)
+        self.rename_saved_btn.setEnabled(False)
+        self.delete_saved_btn = QPushButton("删除保存搜索")
+        self.delete_saved_btn.clicked.connect(self.delete_saved_search)
+        self.delete_saved_btn.setEnabled(False)
+        workbench_row.addWidget(QLabel("历史"))
+        workbench_row.addWidget(self.history_combo)
+        workbench_row.addWidget(QLabel("已保存"))
+        workbench_row.addWidget(self.saved_search_combo)
+        workbench_row.addWidget(self.save_search_btn)
+        workbench_row.addWidget(self.rename_saved_btn)
+        workbench_row.addWidget(self.delete_saved_btn)
+        workbench_row.addStretch()
+        layout.addLayout(workbench_row)
 
         self.status_label = QLabel("输入关键词后搜索，双击结果查看原文上下文。")
         self.status_label.setStyleSheet("color: #4b5563; font-size: 12px;")
@@ -535,6 +572,7 @@ class SearchPage(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.load_knowledge_bases()
+        self.load_search_workbench_state()
 
     def load_knowledge_bases(self):
         current = self.kb_combo.currentData()
@@ -565,6 +603,138 @@ class SearchPage(QWidget):
             idx = self.file_type_combo.findData(current)
             if idx >= 0:
                 self.file_type_combo.setCurrentIndex(idx)
+
+    def _current_search_criteria(self) -> dict:
+        return {
+            "keywords": self.keyword_input.text().strip(),
+            "match_mode": self.mode_combo.currentData() or "all",
+            "kb_id": self.kb_combo.currentData(),
+            "file_type": self.file_type_combo.currentData(),
+            "tag": self.tag_input.text().strip(),
+            "favorite_only": self.favorite_only.isChecked(),
+            "sort_by": self.sort_combo.currentData() or "relevance",
+        }
+
+    @staticmethod
+    def _set_combo_data(combo, value):
+        index = combo.findData(value)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+        elif combo.count():
+            combo.setCurrentIndex(0)
+
+    def _apply_search_criteria(self, criteria: dict) -> None:
+        criteria = criteria if isinstance(criteria, dict) else {}
+        self.keyword_input.setText(str(criteria.get("keywords") or ""))
+        self._set_combo_data(self.mode_combo, criteria.get("match_mode") or "all")
+        self._set_combo_data(self.kb_combo, criteria.get("kb_id"))
+        self._set_combo_data(self.file_type_combo, criteria.get("file_type"))
+        self.tag_input.setText(str(criteria.get("tag") or ""))
+        self.favorite_only.setChecked(bool(criteria.get("favorite_only")))
+        self._set_combo_data(self.sort_combo, criteria.get("sort_by") or "relevance")
+
+    @staticmethod
+    def _search_criteria_label(criteria: dict) -> str:
+        keywords = str((criteria or {}).get("keywords") or "").strip()
+        return keywords or "未命名搜索"
+
+    def load_search_history(self):
+        try:
+            history = self._get_service().list_search_history(limit=20)
+        except Exception:
+            history = []
+        self.search_history = history or []
+        self.history_combo.blockSignals(True)
+        self.history_combo.clear()
+        self.history_combo.addItem("最近搜索", None)
+        for item in self.search_history:
+            self.history_combo.addItem(
+                self._search_criteria_label(item.get("criteria", {})),
+                item.get("id"),
+            )
+        self.history_combo.setCurrentIndex(0)
+        self.history_combo.blockSignals(False)
+
+    def load_saved_searches(self):
+        try:
+            saved_searches = self._get_service().list_saved_searches()
+        except Exception:
+            saved_searches = []
+        self.saved_searches = saved_searches or []
+        self.saved_search_combo.blockSignals(True)
+        self.saved_search_combo.clear()
+        self.saved_search_combo.addItem("保存的搜索", None)
+        for item in self.saved_searches:
+            self.saved_search_combo.addItem(item.get("name", "未命名搜索"), item.get("id"))
+        self.saved_search_combo.setCurrentIndex(0)
+        self.saved_search_combo.blockSignals(False)
+        self._update_saved_search_actions()
+
+    def load_search_workbench_state(self):
+        self.load_search_history()
+        self.load_saved_searches()
+
+    def restore_history_search(self, index: int) -> None:
+        if index < 0 or index >= len(self.search_history):
+            return
+        self._apply_search_criteria(self.search_history[index].get("criteria", {}))
+
+    def restore_saved_search(self, index: int) -> None:
+        if index < 0 or index >= len(self.saved_searches):
+            return
+        self._apply_search_criteria(self.saved_searches[index].get("criteria", {}))
+
+    def _update_saved_search_actions(self, *_):
+        enabled = self.saved_search_combo.currentIndex() > 0
+        self.rename_saved_btn.setEnabled(enabled)
+        self.delete_saved_btn.setEnabled(enabled)
+
+    def save_current_search(self):
+        name, accepted = QInputDialog.getText(self, "保存搜索", "名称：")
+        if not accepted or not name.strip():
+            return
+        try:
+            self._get_service().create_saved_search(name, self._current_search_criteria())
+            self.load_saved_searches()
+            self.status_label.setText(f"已保存搜索：{name.strip()}")
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+
+    def rename_saved_search(self):
+        index = self.saved_search_combo.currentIndex() - 1
+        if index < 0 or index >= len(self.saved_searches):
+            return
+        current = self.saved_searches[index]
+        name, accepted = QInputDialog.getText(
+            self, "重命名搜索", "名称：", text=current.get("name", "")
+        )
+        if not accepted or not name.strip():
+            return
+        try:
+            self._get_service().update_saved_search(
+                current["id"], name, current.get("criteria", {})
+            )
+            self.load_saved_searches()
+        except Exception as exc:
+            QMessageBox.warning(self, "重命名失败", str(exc))
+
+    def delete_saved_search(self):
+        index = self.saved_search_combo.currentIndex() - 1
+        if index < 0 or index >= len(self.saved_searches):
+            return
+        current = self.saved_searches[index]
+        answer = QMessageBox.question(
+            self,
+            "删除保存搜索",
+            f"确定删除“{current.get('name', '')}”吗？",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self._get_service().delete_saved_search(current["id"])
+            self.load_saved_searches()
+        except Exception as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
 
     def search(self):
         keywords = self.keyword_input.text().strip()
@@ -598,6 +768,11 @@ class SearchPage(QWidget):
                 sort_by=self.sort_combo.currentData() or "relevance",
             )
             fetched = payload.get("results", [])
+            if reset:
+                record_history = getattr(self._get_service(), "record_search_history", None)
+                if record_history:
+                    record_history(self._current_search_criteria(), max_items=20)
+                    self.load_search_history()
             self.search_meta = payload
             self.has_more_results = bool(payload.get("has_more")) or len(fetched) > self.search_page_size
             page_results = fetched[:self.search_page_size]
