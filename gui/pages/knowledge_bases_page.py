@@ -1,6 +1,7 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QTableWidget, QTableWidgetItem, QInputDialog, QMessageBox
+    QTableWidget, QTableWidgetItem, QInputDialog, QMessageBox, QDialog,
+    QFormLayout, QLineEdit, QPlainTextEdit, QDialogButtonBox
 )
 from PySide6.QtCore import Qt
 import sys
@@ -8,6 +9,37 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import config
 from core.service_factory import create_knowledge_base_service
+
+
+class KnowledgeBaseEditDialog(QDialog):
+    def __init__(self, knowledge_base, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("编辑知识库")
+        self.resize(520, 260)
+        layout = QFormLayout(self)
+        self.name_edit = QLineEdit(str((knowledge_base or {}).get("name", "")))
+        self.description_edit = QPlainTextEdit(str((knowledge_base or {}).get("description", "")))
+        self.description_edit.setMinimumHeight(100)
+        layout.addRow("名称", self.name_edit)
+        layout.addRow("描述", self.description_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.save_btn = buttons.button(QDialogButtonBox.Save)
+        layout.addRow(buttons)
+
+    def values(self):
+        return {
+            "name": self.name_edit.text().strip(),
+            "description": self.description_edit.toPlainText().strip(),
+        }
+
+    def accept(self):
+        if not self.name_edit.text().strip():
+            QMessageBox.information(self, "提示", "知识库名称不能为空")
+            self.name_edit.setFocus()
+            return
+        super().accept()
 
 
 class KnowledgeBasesPage(QWidget):
@@ -33,6 +65,9 @@ class KnowledgeBasesPage(QWidget):
         btn_row = QHBoxLayout()
         add_btn = QPushButton("新建知识库")
         add_btn.clicked.connect(self.add_knowledge_base)
+        self.edit_btn = QPushButton("编辑选中")
+        self.edit_btn.clicked.connect(self.edit_selected)
+        self.edit_btn.setEnabled(False)
         delete_btn = QPushButton("删除选中")
         delete_btn.clicked.connect(self.delete_selected)
         refresh_btn = QPushButton("刷新")
@@ -40,6 +75,7 @@ class KnowledgeBasesPage(QWidget):
         self.health_btn = QPushButton("健康检查")
         self.health_btn.clicked.connect(self.show_health_report)
         btn_row.addWidget(add_btn)
+        btn_row.addWidget(self.edit_btn)
         btn_row.addWidget(delete_btn)
         btn_row.addWidget(refresh_btn)
         btn_row.addWidget(self.health_btn)
@@ -80,6 +116,10 @@ class KnowledgeBasesPage(QWidget):
 
     def load_data(self):
         try:
+            current_id = None
+            current_row = self.table.currentRow()
+            if current_row >= 0 and self.table.item(current_row, 0):
+                current_id = int(self.table.item(current_row, 0).text())
             kbs = self._get_service().list_knowledge_bases()
             self.table.setRowCount(len(kbs))
             for row, kb in enumerate(kbs):
@@ -96,10 +136,17 @@ class KnowledgeBasesPage(QWidget):
                 self.table.setItem(row, 6, QTableWidgetItem(status))
                 self.table.setItem(row, 7, QTableWidgetItem(kb.get("created_at", "")))
             self.table.resizeColumnsToContents()
+            if current_id is not None:
+                for row, kb in enumerate(kbs):
+                    if kb.get("id") == current_id:
+                        self.table.selectRow(row)
+                        break
+            self._update_edit_state()
         except Exception as e:
             print(f"加载知识库失败: {e}")
 
     def on_kb_selected(self, row, col, prev_row, prev_col):
+        self._update_edit_state()
         if row < 0:
             return
         kb_id = int(self.table.item(row, 0).text())
@@ -114,6 +161,9 @@ class KnowledgeBasesPage(QWidget):
             self.doc_label.setText(f"关联文档 ({len(docs)} 个):")
         except Exception:
             pass
+
+    def _update_edit_state(self):
+        self.edit_btn.setEnabled(self.table.currentRow() >= 0)
 
     @staticmethod
     def _format_size(size):
@@ -137,6 +187,29 @@ class KnowledgeBasesPage(QWidget):
                 self.load_data()
             except Exception as e:
                 QMessageBox.warning(self, "错误", str(e))
+
+    def edit_selected(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        kb_id = int(self.table.item(row, 0).text())
+        knowledge_base = {
+            "id": kb_id,
+            "name": self.table.item(row, 1).text(),
+            "description": self.table.item(row, 2).text(),
+        }
+        dialog = KnowledgeBaseEditDialog(knowledge_base, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        values = dialog.values()
+        if not values["name"]:
+            QMessageBox.information(self, "提示", "知识库名称不能为空")
+            return
+        try:
+            self._get_service().update_knowledge_base(kb_id, values["name"], values["description"])
+            self.load_data()
+        except Exception as e:
+            QMessageBox.warning(self, "编辑失败", str(e))
 
     def delete_selected(self):
         row = self.table.currentRow()
