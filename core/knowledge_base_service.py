@@ -78,6 +78,11 @@ class KnowledgeBaseService:
     def get_knowledge_card(self, card_id):
         return self.database.get_knowledge_card(card_id)
 
+    def create_card_from_search_result(self, result, **fields):
+        from core.knowledge_card_service import KnowledgeCardService
+
+        return KnowledgeCardService(self.database).create_card_from_search_result(result, **fields)
+
     def record_search_history(self, criteria, max_items=20):
         return self.database.record_search_history(criteria, max_items=max_items)
 

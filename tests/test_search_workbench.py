@@ -91,6 +91,7 @@ class WorkbenchSearchService:
     def __init__(self):
         self.history_calls = []
         self.favorite_calls = []
+        self.card_calls = []
         self.items = [
             {"document_id": 1, "original_name": "alpha.md", "file_type": "md", "content": "alpha"},
             {"document_id": 2, "original_name": "beta.md", "file_type": "md", "content": "beta"},
@@ -127,6 +128,10 @@ class WorkbenchSearchService:
     def set_document_favorite(self, doc_id, favorite):
         self.favorite_calls.append((doc_id, favorite))
         return favorite
+
+    def create_card_from_search_result(self, result, **fields):
+        self.card_calls.append((result, fields))
+        return 99
 
 
 class SearchWorkbenchGuiTests(unittest.TestCase):
@@ -407,6 +412,59 @@ class SearchWorkbenchGuiTests(unittest.TestCase):
                     page.export_selected_results()
 
         self.assertEqual(export.call_args.args[0], [page.results[1]])
+        page.deleteLater()
+
+    def test_selected_search_result_can_be_saved_as_card_with_source(self):
+        page = SearchPage()
+        service = WorkbenchSearchService()
+        page.service = service
+        page.results = [{
+            "document_id": 8,
+            "id": 12,
+            "original_name": "guide.pdf",
+            "file_path": "C:/docs/guide.pdf",
+            "page_number": 3,
+            "snippet": "事务保证一致性。",
+        }]
+        page.populate_table()
+        page.table.selectRow(0)
+
+        with patch("gui.pages.search_page.SearchCardDialog.exec", return_value=True):
+            with patch("gui.pages.search_page.SearchCardDialog.values", return_value={
+                "title": "事务卡片", "conclusion": "保持一致", "notes": "培训材料",
+            }):
+                page.save_selected_as_card()
+
+        self.assertEqual(len(service.card_calls), 1)
+        self.assertEqual(service.card_calls[0][0]["original_name"], "guide.pdf")
+        self.assertEqual(service.card_calls[0][1], {
+            "title": "事务卡片", "conclusion": "保持一致", "notes": "培训材料",
+        })
+        page.deleteLater()
+
+    def test_filename_only_search_result_can_be_saved_as_card(self):
+        page = SearchPage()
+        service = WorkbenchSearchService()
+        page.service = service
+        page.results = [{"original_name": "manual.md", "file_path": "C:/docs/manual.md"}]
+        page.populate_table()
+        page.table.selectRow(0)
+
+        with patch("gui.pages.search_page.SearchCardDialog.exec", return_value=True):
+            with patch("gui.pages.search_page.SearchCardDialog.values", return_value={
+                "title": "手册", "conclusion": "", "notes": "",
+            }):
+                page.save_selected_as_card()
+
+        self.assertEqual(len(service.card_calls), 1)
+        page.deleteLater()
+
+    def test_save_card_button_is_disabled_without_selection(self):
+        page = SearchPage()
+        page.results = [{"original_name": "manual.md"}]
+        page.populate_table()
+
+        self.assertFalse(page.save_card_btn.isEnabled())
         page.deleteLater()
 
 

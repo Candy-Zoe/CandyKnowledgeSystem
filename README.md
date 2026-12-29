@@ -36,6 +36,11 @@
    - 普通 PDF 默认使用快速文本解析，不逐页执行表格识别，也不人为休眠。
    - 需要识别复杂 PDF 表格时，可在上传页手动开启“PDF 表格提取（较慢）”。
 
+5. **知识卡片与个人笔记**
+   - 在内容检索页选中命中结果后，可以保存为知识卡片，保留重点片段、来源文件、页码和分块信息。
+   - 卡片支持编辑结论和个人备注、加入收藏夹、归档到专题目录，以及建立卡片关联。
+   - “知识卡片”页面支持关键词/专题/收藏筛选，单卡片或专题目录导出为 UTF-8 Markdown。
+
 ## 启动
 
 ```bash
@@ -55,6 +60,7 @@ core/
   ingestion_service.py       文件导入编排：解析、分块、状态和保存
   ingestion_job_service.py   批量文件处理任务调度
   knowledge_base_service.py  知识库、文档和检索应用服务
+  knowledge_card_service.py  知识卡片、来源和 Markdown 导出服务
   service_factory.py         桌面端服务组装入口
   database.py                SQLite 知识库与检索
   text_processor.py          文本分块
@@ -65,6 +71,7 @@ gui/
     search_page.py           关键词检索与原文预览
     documents_page.py        文档管理
     knowledge_bases_page.py  知识库管理
+    cards_page.py            知识卡片与个人笔记
   workers/                   后台导入/编辑任务
 data/
   knowledge.db               SQLite 数据库

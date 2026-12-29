@@ -2,7 +2,8 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QLineEdit, QComboBox, QTableWidget, QTableWidgetItem, QCheckBox,
     QDialog, QTextEdit, QMessageBox, QSplitter, QScrollArea, QFileDialog,
-    QInputDialog, QAbstractItemView, QApplication
+    QInputDialog, QAbstractItemView, QApplication, QFormLayout, QPlainTextEdit,
+    QDialogButtonBox
 )
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
@@ -448,6 +449,34 @@ class DocumentSearchResultDialog(QDialog):
             QMessageBox.warning(self, "复制失败", f"无法复制引用到剪贴板：{exc}")
 
 
+class SearchCardDialog(QDialog):
+    def __init__(self, result, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("保存为知识卡片")
+        self.resize(560, 340)
+        layout = QFormLayout(self)
+        default_title = result.get("original_name") or "知识卡片"
+        self.title_edit = QLineEdit(default_title)
+        self.conclusion_edit = QPlainTextEdit()
+        self.notes_edit = QPlainTextEdit()
+        self.conclusion_edit.setMinimumHeight(70)
+        self.notes_edit.setMinimumHeight(70)
+        layout.addRow("标题", self.title_edit)
+        layout.addRow("结论", self.conclusion_edit)
+        layout.addRow("个人备注", self.notes_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def values(self):
+        return {
+            "title": self.title_edit.text().strip(),
+            "conclusion": self.conclusion_edit.toPlainText().strip(),
+            "notes": self.notes_edit.toPlainText().strip(),
+        }
+
+
 class SearchPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -610,6 +639,9 @@ class SearchPage(QWidget):
         self.export_selected_btn = QPushButton("导出选中")
         self.export_selected_btn.clicked.connect(self.export_selected_results)
         self.export_selected_btn.setEnabled(False)
+        self.save_card_btn = QPushButton("保存为卡片")
+        self.save_card_btn.clicked.connect(self.save_selected_as_card)
+        self.save_card_btn.setEnabled(False)
         refresh_btn = QPushButton("刷新知识库")
         refresh_btn.clicked.connect(self.load_knowledge_bases)
         btn_row.addWidget(open_btn)
@@ -619,6 +651,7 @@ class SearchPage(QWidget):
         btn_row.addWidget(self.favorite_selected_btn)
         btn_row.addWidget(self.unfavorite_selected_btn)
         btn_row.addWidget(self.export_selected_btn)
+        btn_row.addWidget(self.save_card_btn)
         btn_row.addWidget(refresh_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -913,10 +946,12 @@ class SearchPage(QWidget):
         return [self.results[row] for row in rows if 0 <= row < len(self.results)]
 
     def _update_selection_actions(self):
-        enabled = bool(self._selected_results())
+        selected = self._selected_results()
+        enabled = bool(selected)
         self.favorite_selected_btn.setEnabled(enabled)
         self.unfavorite_selected_btn.setEnabled(enabled)
         self.export_selected_btn.setEnabled(enabled)
+        self.save_card_btn.setEnabled(len(selected) == 1)
 
     def set_selected_favorite(self, favorite: bool):
         selected_rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
@@ -940,6 +975,24 @@ class SearchPage(QWidget):
 
     def export_selected_results(self):
         self._export_result_items(self._selected_results(), "selected_search_results.md")
+
+    def save_selected_as_card(self):
+        selected = self._selected_results()
+        if len(selected) != 1:
+            return
+        result = selected[0]
+        dialog = SearchCardDialog(result, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        values = dialog.values()
+        if not values["title"]:
+            QMessageBox.information(self, "提示", "请输入卡片标题")
+            return
+        try:
+            card_id = self._get_service().create_card_from_search_result(result, **values)
+            self.status_label.setText(f"已保存为知识卡片 #{card_id}")
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
 
     def populate_table(self):
         self.table.setUpdatesEnabled(False)
